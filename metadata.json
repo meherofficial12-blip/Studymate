@@ -1,0 +1,10 @@
+{
+  "name": "StudyMate",
+  "description": "A complete, faithful ChatGPT interface clone featuring streaming AI chat, multimodal image & file attachments, web search grounding, text-to-speech, interactive code canvas, custom personas, and customizable branding.",
+  "requestFramePermissions": [
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

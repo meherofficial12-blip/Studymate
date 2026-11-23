@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>StudyMate</title>
+    <meta name="description" content="StudyMate - Your intelligent Student Help AI for notes, homework, math, science, coding, and exam prep." />
+    <meta property="og:title" content="StudyMate" />
+    <meta property="og:description" content="StudyMate - Student Help AI for step-by-step explanations, study notes, file analysis, and exam preparation." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#FAFAF8" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="StudyMate" />
+    <script>window.__splashStart=performance.now()</script>
+    <link rel="icon" type="image/png" href="/app-icon.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:ital,wght@0,400..700;1,400..700&display=swap" rel="stylesheet">
+    <style>
+      #splash{position:fixed;inset:0;z-index:2147483647;background:#FAFAF8;display:flex;flex-direction:column;align-items:center;justify-content:center;transition:opacity .45s ease}
+      #splash.hide{opacity:0;pointer-events:none}
+      #splash img{width:min(56vw,260px);height:auto;animation:sm-in .7s ease-out both}
+      #splash .sm-foot{position:absolute;bottom:max(48px,env(safe-area-inset-bottom));left:0;right:0;text-align:center;font:600 13px/1 Inter,system-ui,sans-serif;letter-spacing:.14em;color:#A8A8A4;animation:sm-in .9s ease-out .2s both}
+      @keyframes sm-in{from{opacity:0;transform:scale(.94)}to{opacity:1;transform:scale(1)}}
+    </style>
+  </head>
+  <body class="bg-[#121316] text-[#ECECEC] antialiased selection:bg-[#4D6BFE]/30 selection:text-white overflow-hidden">
+        <div id="splash" aria-hidden="true">
+      <img src="/splash-logo.png" alt="StudyMate" draggable="false" />
+      <div class="sm-foot">STUDYMATE</div>
+    </div>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
