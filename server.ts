@@ -74,43 +74,99 @@ function geminiContentsToOpenAI(contents: any[], system: string) {
   return messages;
 }
 
-type OAIProvider = { name: string; url: string; key: string; models: string[]; extraHeaders?: Record<string, string> };
+type OAIProvider = { name: string; url: string; modelsUrl: string; key: string; extraHeaders?: Record<string, string> };
 
-function getTextProviders(): OAIProvider[] {
+function getProviderDefs(): OAIProvider[] {
   const list: OAIProvider[] = [];
   const g = cleanEnv("GROQ_API_KEY");
   if (g)
     list.push({
       name: "groq",
       url: "https://api.groq.com/openai/v1/chat/completions",
+      modelsUrl: "https://api.groq.com/openai/v1/models",
       key: g,
-      models: [GROQ_MODEL, "llama-3.1-8b-instant"],
     });
   const o = cleanEnv("OPENROUTER_API_KEY");
   if (o)
     list.push({
       name: "openrouter",
       url: "https://openrouter.ai/api/v1/chat/completions",
+      modelsUrl: "https://openrouter.ai/api/v1/models",
       key: o,
-      models: (
-        process.env.OPENROUTER_MODELS ||
-        "meta-llama/llama-3.3-70b-instruct:free,openai/gpt-oss-120b:free,qwen/qwen3-next-80b-a3b-instruct:free"
-      )
-        .split(",")
-        .map((m) => m.trim())
-        .filter(Boolean),
       extraHeaders: { "HTTP-Referer": "http://localhost:3000", "X-Title": "StudyMate" },
     });
   return list;
 }
 
+// Models get retired often, so we ask each provider what is available right now (cached 3h)
+const modelCache = new Map<string, { at: number; models: string[] }>();
+const SKIP_MODEL = /whisper|tts|guard|embed|moderation|orpheus|image|vision|audio|lyria|compound|safeguard|rerank|ocr|transcri/i;
+
+function modelSize(id: string): number {
+  const m = id.match(/(\d+(?:\.\d+)?)b(?![a-z])/i);
+  return m ? parseFloat(m[1]) : 0;
+}
+
+async function discoverModels(p: OAIProvider): Promise<string[]> {
+  const cached = modelCache.get(p.name);
+  if (cached && Date.now() - cached.at < 3 * 3600 * 1000 && cached.models.length) return cached.models;
+  let models: string[] = [];
+  try {
+    const r = await fetch(p.modelsUrl, {
+      headers: { Authorization: `Bearer ${p.key}` },
+      signal: AbortSignal.timeout(15000),
+    });
+    if (r.ok) {
+      const j: any = await r.json();
+      let rows: any[] = Array.isArray(j?.data) ? j.data : [];
+      if (p.name === "openrouter") {
+        rows = rows.filter((m) => {
+          const pr = m.pricing || {};
+          const out = m.architecture?.output_modalities;
+          return (
+            Number(pr.prompt) === 0 &&
+            Number(pr.completion) === 0 &&
+            (!out || (out.length === 1 && out[0] === "text")) &&
+            (m.context_length || 0) >= 16000
+          );
+        });
+      } else {
+        rows = rows.filter((m) => m.active !== false);
+      }
+      models = rows
+        .filter((m) => m.id && !SKIP_MODEL.test(m.id))
+        .sort(
+          (a, b) =>
+            modelSize(b.id) - modelSize(a.id) ||
+            (b.context_length || b.context_window || 0) - (a.context_length || a.context_window || 0)
+        )
+        .map((m) => m.id as string);
+    }
+  } catch {}
+  const envPick = (process.env[p.name === "groq" ? "GROQ_MODEL" : "OPENROUTER_MODELS"] || "")
+    .split(",")
+    .map((x) => x.trim())
+    .filter(Boolean);
+  const finalList = [...new Set([...envPick, ...models])].slice(0, 6);
+  if (finalList.length) modelCache.set(p.name, { at: Date.now(), models: finalList });
+  return finalList;
+}
+
+async function getTextProviders(): Promise<(OAIProvider & { models: string[] })[]> {
+  const out: (OAIProvider & { models: string[] })[] = [];
+  for (const p of getProviderDefs()) out.push({ ...p, models: await discoverModels(p) });
+  return out;
+}
+
 // Streams from one OpenAI-compatible provider (tries its models in order). Yields { text } chunks.
 async function oaiStream(
-  p: OAIProvider,
+  p: OAIProvider & { models: string[] },
   contents: any[],
   system: string
 ): Promise<AsyncIterable<{ text: string }> | null> {
   for (const model of p.models) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 25000);
     try {
       const resp = await fetch(p.url, {
         method: "POST",
@@ -125,15 +181,17 @@ async function oaiStream(
           stream: true,
           temperature: 0.4,
         }),
-        signal: AbortSignal.timeout(30000),
+        signal: ctrl.signal,
       });
-      if (!resp.ok || !resp.body) continue;
+      if (!resp.ok || !resp.body) {
+        clearTimeout(timer);
+        continue;
+      }
       const reader = resp.body.getReader();
       const decoder = new TextDecoder();
       let buf = "";
       const pending: string[] = [];
       let finished = false;
-      // Read until we have the first real token, so a dead model fails over before we commit to it
       const pump = async (): Promise<boolean> => {
         while (pending.length === 0 && !finished) {
           const { done, value } = await reader.read();
@@ -160,7 +218,9 @@ async function oaiStream(
         }
         return pending.length > 0;
       };
-      if (!(await pump())) continue;
+      const gotFirst = await pump();
+      clearTimeout(timer);
+      if (!gotFirst) continue;
       async function* gen() {
         while (true) {
           while (pending.length) yield { text: pending.shift() as string };
@@ -170,7 +230,7 @@ async function oaiStream(
       }
       return gen();
     } catch {
-      // try next model
+      clearTimeout(timer);
     }
   }
   return null;
@@ -181,7 +241,7 @@ async function groqStreamResilient(
   contents: any[],
   system: string
 ): Promise<AsyncIterable<{ text: string }> | null> {
-  for (const p of getTextProviders()) {
+  for (const p of await getTextProviders()) {
     const stream = await oaiStream(p, contents, system);
     if (stream) return stream;
   }
@@ -190,7 +250,7 @@ async function groqStreamResilient(
 
 // Non-streaming fallback across free providers
 async function oaiComplete(contents: any[], system: string): Promise<string | null> {
-  for (const p of getTextProviders()) {
+  for (const p of await getTextProviders()) {
     for (const model of p.models) {
       try {
         const resp = await fetch(p.url, {
@@ -218,24 +278,7 @@ async function oaiComplete(contents: any[], system: string): Promise<string | nu
 }
 
 async function groqComplete(prompt: string): Promise<string | null> {
-  const key = cleanEnv("GROQ_API_KEY");
-  if (!key) return null;
-  try {
-    const resp = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-      body: JSON.stringify({
-        model: GROQ_MODEL,
-        messages: [{ role: "user", content: prompt }],
-        temperature: 0.3,
-      }),
-    });
-    if (!resp.ok) return null;
-    const j: any = await resp.json();
-    return (j.choices?.[0]?.message?.content || "").trim() || null;
-  } catch {
-    return null;
-  }
+  return oaiComplete([{ role: "user", parts: [{ text: prompt }] }], "");
 }
 
 async function cloudflareImage(prompt: string): Promise<string | null> {
@@ -1464,17 +1507,20 @@ REMINDER: Your name is strictly "StudyMate". Never show LaTeX code like \\frac o
       CLOUDFLARE_ACCOUNT_ID: Boolean((process.env.CLOUDFLARE_ACCOUNT_ID || "").trim()),
       CLOUDFLARE_API_TOKEN: Boolean(cleanEnv("CLOUDFLARE_API_TOKEN")),
     };
-    for (const p of getTextProviders()) {
-      try {
-        const r = await fetch(p.url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${p.key}`, ...(p.extraHeaders || {}) },
-          body: JSON.stringify({ model: p.models[0], messages: [{ role: "user", content: "Say hi" }], max_tokens: 5 }),
-          signal: AbortSignal.timeout(20000),
-        });
-        out[p.name] = { model: p.models[0], status: r.status, body: short(await r.text()) };
-      } catch (e: any) {
-        out[p.name] = { error: short(e?.message) };
+    for (const p of await getTextProviders()) {
+      out[p.name] = { models: p.models, tests: [] as any[] };
+      for (const model of p.models.slice(0, 2)) {
+        try {
+          const r = await fetch(p.url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${p.key}`, ...(p.extraHeaders || {}) },
+            body: JSON.stringify({ model, messages: [{ role: "user", content: "Say hi" }], max_tokens: 5 }),
+            signal: AbortSignal.timeout(20000),
+          });
+          out[p.name].tests.push({ model, status: r.status, body: short(await r.text()) });
+        } catch (e: any) {
+          out[p.name].tests.push({ model, error: short(e?.message) });
+        }
       }
     }
     const clients = getAvailableClients();
@@ -1496,7 +1542,7 @@ REMINDER: Your name is strictly "StudyMate". Never show LaTeX code like \\frac o
     const hasKey = getAvailableClients().length > 0 || groqConfigured();
     res.json({
       status: "ready",
-      primaryModel: groqConfigured() ? GROQ_MODEL : TEXT_MODEL_CHAIN[0],
+      primaryModel: TEXT_MODEL_CHAIN[0],
       keyConfigured: hasKey,
       features: {
         thinkHarder: true,
