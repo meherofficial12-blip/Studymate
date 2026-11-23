@@ -977,7 +977,7 @@ async function generateTextResilient(
 
 async function startServer() {
   const app = express();
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT) || 3000;
 
   // Security & header hardening
   app.disable("x-powered-by");
@@ -1454,6 +1454,44 @@ REMINDER: Your name is strictly "StudyMate". Never show LaTeX code like \\frac o
   });
 
   // System status endpoint (never exposes secret keys)
+  app.get("/api/diag", async (_req, res) => {
+    const out: Record<string, any> = {};
+    const short = (t: string) => String(t || "").replace(/\s+/g, " ").slice(0, 220);
+    out.env = {
+      GROQ_API_KEY: Boolean(cleanEnv("GROQ_API_KEY")),
+      OPENROUTER_API_KEY: Boolean(cleanEnv("OPENROUTER_API_KEY")),
+      GEMINI_API_KEY: Boolean(cleanEnv("GEMINI_API_KEY")),
+      CLOUDFLARE_ACCOUNT_ID: Boolean((process.env.CLOUDFLARE_ACCOUNT_ID || "").trim()),
+      CLOUDFLARE_API_TOKEN: Boolean(cleanEnv("CLOUDFLARE_API_TOKEN")),
+    };
+    for (const p of getTextProviders()) {
+      try {
+        const r = await fetch(p.url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${p.key}`, ...(p.extraHeaders || {}) },
+          body: JSON.stringify({ model: p.models[0], messages: [{ role: "user", content: "Say hi" }], max_tokens: 5 }),
+          signal: AbortSignal.timeout(20000),
+        });
+        out[p.name] = { model: p.models[0], status: r.status, body: short(await r.text()) };
+      } catch (e: any) {
+        out[p.name] = { error: short(e?.message) };
+      }
+    }
+    const clients = getAvailableClients();
+    if (clients.length) {
+      try {
+        const r: any = await clients[0].client.models.generateContent({
+          model: TEXT_MODEL_CHAIN[0],
+          contents: "Say hi",
+        });
+        out.gemini = { model: TEXT_MODEL_CHAIN[0], ok: true, text: short(r.text) };
+      } catch (e: any) {
+        out.gemini = { model: TEXT_MODEL_CHAIN[0], error: short(e?.message) };
+      }
+    }
+    res.json(out);
+  });
+
   app.get("/api/status", (_req, res) => {
     const hasKey = getAvailableClients().length > 0 || groqConfigured();
     res.json({
