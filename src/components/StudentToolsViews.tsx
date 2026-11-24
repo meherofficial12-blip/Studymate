@@ -672,6 +672,8 @@ interface InteractiveQuizQuestion {
   options: string[];
   correctIndex: number;
   explanation: string;
+  year?: string;
+  exam?: string;
 }
 
 interface QuizPracticeViewProps extends SharedToolViewProps {
@@ -688,10 +690,19 @@ export const QuizPracticeView: React.FC<QuizPracticeViewProps> = ({
 }) => {
   const isDark = theme === 'dark';
   const [topic, setTopic] = useState('');
+  const [subject, setSubject] = useState('');
+  const [chapter, setChapter] = useState('');
+  const [pyq, setPyq] = useState(true);
   const [difficulty, setDifficulty] = useState<'easy' | 'medium' | 'hard'>(
     'medium'
   );
-  const [count, setCount] = useState<5 | 10 | 15>(5);
+  const [count, setCount] = useState<number>(10);
+  const [targetCount, setTargetCount] = useState<number>(10);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [startedAt, setStartedAt] = useState<number>(0);
+  const [finishedAt, setFinishedAt] = useState<number>(0);
+  const quizRunRef = useRef<number>(0);
+  const focusLabel = [subject.trim(), chapter.trim()].filter(Boolean).join(' - ') || topic.trim();
 
   // Interactive Quiz Runner State
   const [loadingQuiz, setLoadingQuiz] = useState(false);
@@ -706,44 +717,93 @@ export const QuizPracticeView: React.FC<QuizPracticeViewProps> = ({
 
   const handleStartInteractiveQuiz = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!topic.trim() || loadingQuiz) return;
+    if (!focusLabel || loadingQuiz) return;
 
+    const runId = Date.now();
+    quizRunRef.current = runId;
     setLoadingQuiz(true);
     setQuizError('');
+    const total = count;
+    const BATCH = 10;
+    const collected: InteractiveQuizQuestion[] = [];
+    let title = '';
+    let started = false;
+
     try {
-      const res = await fetch('/api/quiz', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          topic: topic.trim(),
-          difficulty,
-          count,
-          language: settings?.language || 'en',
-          studentLevel: settings?.userOccupation || '',
-          studentBoard: settings?.studentBoard || '',
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok || !Array.isArray(data.questions) || data.questions.length === 0) {
-        setQuizError(
-          data.error || 'Could not load quiz questions. Please try again.'
-        );
-      } else {
-        setQuizTitle(data.title || `${topic.trim()} Quiz`);
-        setQuestions(data.questions);
-        setCurrentIdx(0);
-        setSelectedAnswers({});
-        setQuizFinished(false);
+      while (collected.length < total && quizRunRef.current === runId) {
+        const want = Math.min(BATCH, total - collected.length);
+        let data: any = null;
+        let ok = false;
+        for (let attempt = 0; attempt < 2 && !ok; attempt++) {
+          try {
+            const res = await fetch('/api/quiz', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                subject: subject.trim(),
+                chapter: chapter.trim(),
+                topic: topic.trim(),
+                difficulty,
+                count: want,
+                pyq,
+                avoid: collected.map((q) => q.question.slice(0, 80)),
+                language: settings?.language || 'en',
+                studentLevel: settings?.userOccupation || '',
+                studentBoard: settings?.studentBoard || '',
+              }),
+            });
+            data = await res.json();
+            ok =
+              res.ok && Array.isArray(data.questions) && data.questions.length > 0;
+          } catch {
+            ok = false;
+          }
+        }
+        if (quizRunRef.current !== runId) return;
+        if (!ok) {
+          if (!started) {
+            setQuizError(
+              (data && data.error) ||
+                'Could not load quiz questions. Please try again.'
+            );
+          }
+          break;
+        }
+        title = title || data.title || `${focusLabel} Quiz`;
+        const seen = new Set(collected.map((q) => q.question.trim().toLowerCase()));
+        for (const q of data.questions as InteractiveQuizQuestion[]) {
+          const key = q.question.trim().toLowerCase();
+          if (!seen.has(key) && collected.length < total) {
+            seen.add(key);
+            collected.push(q);
+          }
+        }
+        setQuestions([...collected]);
+        if (!started) {
+          started = true;
+          setQuizTitle(title);
+          setTargetCount(total);
+          setCurrentIdx(0);
+          setSelectedAnswers({});
+          setQuizFinished(false);
+          setStartedAt(Date.now());
+          setFinishedAt(0);
+          setLoadingQuiz(false); // student can begin while the rest keeps loading
+          if (collected.length < total) setLoadingMore(true);
+        }
       }
     } catch {
-      setQuizError('Network error while creating your quiz.');
+      if (!started) setQuizError('Network error while creating your quiz.');
     } finally {
-      setLoadingQuiz(false);
+      if (quizRunRef.current === runId) {
+        setLoadingQuiz(false);
+        setLoadingMore(false);
+      }
     }
   };
 
   const handlePracticeInChat = () => {
-    if (!topic.trim()) return;
+    if (!focusLabel) return;
     const diffLabel =
       difficulty === 'easy'
         ? 'Easy / Foundation'
@@ -751,11 +811,14 @@ export const QuizPracticeView: React.FC<QuizPracticeViewProps> = ({
         ? 'Hard / Competitive Exam Level'
         : 'Medium / Board Exam Standard';
 
-    const prompt = `[Quiz / Practice]\nCreate a ${count}-question practice quiz on "${topic.trim()}".\nDifficulty: ${diffLabel}\nFormat: Clear numbered Multiple Choice Questions (A/B/C/D) followed by an Answer Key with brief step-by-step explanations at the bottom.`;
+    const prompt = `[Quiz / Practice]\nCreate a ${Math.min(count, 20)}-question practice quiz on "${focusLabel}".${pyq ? '\nUse the style of previous 10 years exam questions.' : ''}\nDifficulty: ${diffLabel}\nFormat: Clear numbered Multiple Choice Questions (A/B/C/D) followed by an Answer Key with brief step-by-step explanations at the bottom.`;
     onLaunchPrompt(prompt);
   };
 
   const resetQuizToSetup = () => {
+    quizRunRef.current = 0;
+    setLoadingMore(false);
+    setLoadingQuiz(false);
     setQuestions([]);
     setSelectedAnswers({});
     setCurrentIdx(0);
@@ -802,7 +865,7 @@ export const QuizPracticeView: React.FC<QuizPracticeViewProps> = ({
               </h1>
               <p className="text-[11px] sm:text-xs text-[#8E939E] truncate">
                 {questions.length > 0
-                  ? `${questions.length} Questions · ${difficulty.toUpperCase()} level`
+                  ? `${questions.length}${loadingMore ? ` of ${targetCount}` : ''} Questions · ${difficulty.toUpperCase()} level`
                   : 'Interactive MCQ self-test with instant explanations'}
               </p>
             </div>
@@ -849,6 +912,16 @@ export const QuizPracticeView: React.FC<QuizPracticeViewProps> = ({
             </div>
 
             {/* Question Prompt */}
+            {(currentQuestion.year || currentQuestion.exam) && (
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-500 text-[11px] font-semibold">
+                <GraduationCap className="w-3.5 h-3.5" />
+                <span>
+                  {[currentQuestion.exam, currentQuestion.year]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              </div>
+            )}
             <div className="text-base sm:text-lg font-semibold leading-snug">
               {currentQuestion.question}
             </div>
@@ -952,21 +1025,32 @@ export const QuizPracticeView: React.FC<QuizPracticeViewProps> = ({
                 Previous
               </button>
 
-              {currentIdx < questions.length - 1 ? (
+              {currentIdx < questions.length - 1 ||
+              (loadingMore && currentIdx === questions.length - 1) ? (
                 <button
                   type="button"
-                  disabled={!hasAnsweredCurrent}
+                  disabled={
+                    !hasAnsweredCurrent ||
+                    (loadingMore && currentIdx === questions.length - 1)
+                  }
                   onClick={() => setCurrentIdx((i) => i + 1)}
                   className="flex items-center gap-1.5 px-5 py-2.5 rounded-xl text-xs font-semibold bg-[#4D6BFE] text-white hover:bg-[#3B59ED] disabled:opacity-45 cursor-pointer"
                 >
-                  <span>Next Question</span>
+                  <span>
+                    {loadingMore && currentIdx === questions.length - 1
+                      ? 'Loading more questions...'
+                      : 'Next Question'}
+                  </span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
               ) : (
                 <button
                   type="button"
                   disabled={!hasAnsweredCurrent}
-                  onClick={() => setQuizFinished(true)}
+                  onClick={() => {
+                    setFinishedAt(Date.now());
+                    setQuizFinished(true);
+                  }}
                   className="flex items-center gap-1.5 px-5 py-2.5 rounded-xl text-xs font-semibold bg-[#4D6BFE] text-white hover:bg-[#3B59ED] disabled:opacity-45 cursor-pointer"
                 >
                   <Award className="w-4 h-4" />
@@ -1001,6 +1085,52 @@ export const QuizPracticeView: React.FC<QuizPracticeViewProps> = ({
               </p>
             </div>
 
+            {/* Result stats */}
+            <div className="grid grid-cols-3 gap-2 text-center">
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 py-2.5">
+                <div className="text-lg font-bold tabular-nums text-emerald-400">{score}</div>
+                <div className="text-[11px] text-[#8E939E]">Correct</div>
+              </div>
+              <div className="rounded-xl border border-red-500/30 bg-red-500/10 py-2.5">
+                <div className="text-lg font-bold tabular-nums text-red-400">
+                  {Object.keys(selectedAnswers).length - score}
+                </div>
+                <div className="text-[11px] text-[#8E939E]">Wrong</div>
+              </div>
+              <div className="rounded-xl border border-[#4D6BFE]/30 bg-[#4D6BFE]/10 py-2.5">
+                <div className="text-lg font-bold tabular-nums text-[#4D6BFE]">
+                  {startedAt && finishedAt
+                    ? `${Math.floor((finishedAt - startedAt) / 60000)}m ${Math.round(((finishedAt - startedAt) % 60000) / 1000)}s`
+                    : '-'}
+                </div>
+                <div className="text-[11px] text-[#8E939E]">Time</div>
+              </div>
+            </div>
+
+            {score < questions.length && (
+              <button
+                type="button"
+                onClick={() => {
+                  const wrong = questions
+                    .map((q, i) => ({ q, i }))
+                    .filter(({ q, i }) => selectedAnswers[i] !== q.correctIndex)
+                    .slice(0, 12)
+                    .map(
+                      ({ q, i }) =>
+                        `${i + 1}. ${q.question} (Correct: ${q.options[q.correctIndex]}; I chose: ${q.options[selectedAnswers[i]] ?? 'none'})`
+                    )
+                    .join('\n');
+                  onLaunchPrompt(
+                    `[Quiz review]\nI got these wrong in my ${focusLabel} quiz. Explain each concept simply, show why the correct answer is right, and give me one tip to avoid the mistake:\n${wrong}`
+                  );
+                }}
+                className="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-xs font-semibold border border-[#4D6BFE]/40 text-[#4D6BFE] hover:bg-[#4D6BFE]/10 cursor-pointer"
+              >
+                <MessageSquare className="w-4 h-4" />
+                <span>Explain my mistakes in chat</span>
+              </button>
+            )}
+
             <div className="space-y-3">
               {questions.map((q, idx) => {
                 const picked = selectedAnswers[idx];
@@ -1030,6 +1160,15 @@ export const QuizPracticeView: React.FC<QuizPracticeViewProps> = ({
                         {q.options[q.correctIndex]}
                       </span>
                     </div>
+                    {!ok && picked !== undefined && (
+                      <div className="text-[#8E939E]">
+                        Your answer:{' '}
+                        <span className="text-red-400 font-medium">{q.options[picked]}</span>
+                      </div>
+                    )}
+                    {q.explanation && (
+                      <div className="text-[#8E939E] leading-relaxed">{q.explanation}</div>
+                    )}
                   </div>
                 );
               })}
@@ -1076,43 +1215,85 @@ export const QuizPracticeView: React.FC<QuizPracticeViewProps> = ({
           >
             <div className="space-y-2">
               <label className="text-xs font-medium text-[#8E939E] block">
-                Subject or Chapter Topic
+                1. Choose subject
               </label>
+              <div className="flex flex-wrap gap-1.5">
+                {Array.from(
+                  new Set([...COMMON_SUBJECTS, ...projects.map((p) => p.name)])
+                ).map((sub) => (
+                  <button
+                    key={sub}
+                    type="button"
+                    onClick={() => setSubject(sub)}
+                    className={`px-3 py-1.5 rounded-lg text-xs border transition-colors cursor-pointer ${
+                      subject === sub
+                        ? 'bg-[#4D6BFE] border-[#4D6BFE] text-white'
+                        : isDark
+                        ? 'bg-[#121316] border-[#2C2E35] text-[#9CA3AF] hover:text-white'
+                        : 'bg-white border-neutral-200 text-neutral-600 hover:bg-neutral-100'
+                    }`}
+                  >
+                    {sub}
+                  </button>
+                ))}
+              </div>
               <input
                 type="text"
-                value={topic}
-                onChange={(e) => setTopic(e.target.value)}
-                placeholder="e.g., Quadratic Equations, Organic Chemistry, Force & Motion..."
+                value={subject}
+                onChange={(e) => setSubject(e.target.value)}
+                placeholder="Or type your subject..."
                 className={`w-full px-3.5 py-2.5 rounded-xl text-sm border focus:outline-none focus:border-[#4D6BFE] ${
                   isDark
                     ? 'bg-[#121316] border-[#2C2E35] text-white placeholder-[#6B7280]'
                     : 'bg-white border-neutral-300 text-neutral-900 placeholder-neutral-400'
                 }`}
               />
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {[
-                  'Trigonometry',
-                  'Chemical Bonding',
-                  'Cell Biology',
-                  'English Grammar',
-                  ...projects.map((p) => p.name),
-                ]
-                  .slice(0, 6)
-                  .map((quickTopic) => (
-                    <button
-                      key={quickTopic}
-                      type="button"
-                      onClick={() => setTopic(quickTopic)}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] border transition-colors cursor-pointer ${
-                        isDark
-                          ? 'bg-[#121316] border-[#2C2E35] text-[#9CA3AF] hover:text-white'
-                          : 'bg-white border-neutral-200 text-neutral-600 hover:bg-neutral-100'
-                      }`}
-                    >
-                      {quickTopic}
-                    </button>
-                  ))}
-              </div>
+            </div>
+
+            <div className="space-y-2">
+              <label className="text-xs font-medium text-[#8E939E] block">
+                2. Chapter / topic (optional)
+              </label>
+              <input
+                type="text"
+                value={chapter}
+                onChange={(e) => setChapter(e.target.value)}
+                placeholder="e.g., Quadratic Equations, Chemical Bonding, Light..."
+                className={`w-full px-3.5 py-2.5 rounded-xl text-sm border focus:outline-none focus:border-[#4D6BFE] ${
+                  isDark
+                    ? 'bg-[#121316] border-[#2C2E35] text-white placeholder-[#6B7280]'
+                    : 'bg-white border-neutral-300 text-neutral-900 placeholder-neutral-400'
+                }`}
+              />
+              <button
+                type="button"
+                onClick={() => setPyq((v) => !v)}
+                className={`w-full flex items-center justify-between gap-3 px-3.5 py-3 rounded-xl border text-left cursor-pointer ${
+                  pyq
+                    ? 'border-[#4D6BFE]/60 bg-[#4D6BFE]/10'
+                    : isDark
+                    ? 'border-[#2C2E35] bg-[#121316]'
+                    : 'border-neutral-300 bg-white'
+                }`}
+              >
+                <span className="text-xs">
+                  <span className="font-semibold block">Previous 10 years questions</span>
+                  <span className="text-[#8E939E]">
+                    Real exam-style questions from past papers (year shown only when sure)
+                  </span>
+                </span>
+                <span
+                  className={`w-9 h-5 rounded-full relative shrink-0 transition-colors ${
+                    pyq ? 'bg-[#4D6BFE]' : 'bg-neutral-500/50'
+                  }`}
+                >
+                  <span
+                    className={`absolute top-0.5 w-4 h-4 rounded-full bg-white transition-all ${
+                      pyq ? 'left-[18px]' : 'left-0.5'
+                    }`}
+                  />
+                </span>
+              </button>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1142,15 +1323,15 @@ export const QuizPracticeView: React.FC<QuizPracticeViewProps> = ({
 
               <div className="space-y-2">
                 <label className="text-xs font-medium text-[#8E939E] block">
-                  Number of Questions
+                  Number of Questions (up to 100)
                 </label>
-                <div className="flex gap-1.5">
-                  {([5, 10, 15] as const).map((n) => (
+                <div className="flex flex-wrap gap-1.5">
+                  {[10, 20, 30, 50, 100].map((n) => (
                     <button
                       key={n}
                       type="button"
                       onClick={() => setCount(n)}
-                      className={`flex-1 py-2.5 rounded-xl text-xs font-medium tabular-nums border transition-colors cursor-pointer ${
+                      className={`flex-1 min-w-[52px] py-2.5 rounded-xl text-xs font-medium tabular-nums border transition-colors cursor-pointer ${
                         count === n
                           ? 'bg-[#4D6BFE] border-[#4D6BFE] text-white'
                           : isDark
@@ -1158,7 +1339,7 @@ export const QuizPracticeView: React.FC<QuizPracticeViewProps> = ({
                           : 'bg-white border-neutral-300 text-neutral-700'
                       }`}
                     >
-                      {n} Qs
+                      {n}
                     </button>
                   ))}
                 </div>
@@ -1174,7 +1355,7 @@ export const QuizPracticeView: React.FC<QuizPracticeViewProps> = ({
             <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1">
               <button
                 type="button"
-                disabled={!topic.trim() || loadingQuiz}
+                disabled={!focusLabel || loadingQuiz}
                 onClick={handlePracticeInChat}
                 className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-medium border disabled:opacity-45 transition-colors cursor-pointer ${
                   isDark
@@ -1188,7 +1369,7 @@ export const QuizPracticeView: React.FC<QuizPracticeViewProps> = ({
 
               <button
                 type="submit"
-                disabled={!topic.trim() || loadingQuiz}
+                disabled={!focusLabel || loadingQuiz}
                 className="flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold bg-[#4D6BFE] text-white hover:bg-[#3B59ED] disabled:opacity-45 transition-colors cursor-pointer"
               >
                 {loadingQuiz ? (

@@ -47,31 +47,66 @@ function cleanEnv(name: string): string {
   return v;
 }
 const GROQ_MODEL = (process.env.GROQ_MODEL || "llama-3.3-70b-versatile").trim();
-const CF_IMAGE_MODEL = (
-  process.env.CLOUDFLARE_IMAGE_MODEL || "@cf/black-forest-labs/flux-1-schnell"
-).trim();
 
 function groqConfigured(): boolean {
   return Boolean(cleanEnv("GROQ_API_KEY") || cleanEnv("OPENROUTER_API_KEY"));
 }
-function cloudflareConfigured(): boolean {
-  return Boolean(
-    cleanEnv("CLOUDFLARE_API_TOKEN") && (process.env.CLOUDFLARE_ACCOUNT_ID || "").trim()
-  );
+// Convert Gemini-style turns to OpenAI-style messages.
+// With media=true, photos and PDFs from the LAST user turn are sent too (OpenRouter vision / PDF parser).
+function geminiContentsToOpenAI(contents: any[], system: string, media = false) {
+  const messages: { role: string; content: any }[] = [];
+  if (system) messages.push({ role: "system", content: system });
+  // media is sent from the most recent user turn that has a photo/PDF (so follow-up questions still see it)
+  let lastUserIdx = -1;
+  (contents || []).forEach((t: any, i: number) => {
+    if (t.role !== "model" && (t.parts || []).some((p: any) => p.inlineData?.data)) lastUserIdx = i;
+  });
+  (contents || []).forEach((turn: any, idx: number) => {
+    const role = turn.role === "model" ? "assistant" : "user";
+    const parts: any[] = [];
+    let plain = "";
+    for (const p of turn.parts || []) {
+      if (p.text) {
+        plain += (plain ? "\n" : "") + p.text;
+        parts.push({ type: "text", text: p.text });
+      } else if (p.inlineData?.data) {
+        const mime = String(p.inlineData.mimeType || "");
+        if (media && idx === lastUserIdx && mime.startsWith("image/")) {
+          parts.push({
+            type: "image_url",
+            image_url: { url: `data:${mime};base64,${p.inlineData.data}` },
+          });
+        } else if (media && idx === lastUserIdx && mime === "application/pdf") {
+          parts.push({
+            type: "file",
+            file: {
+              filename: "document.pdf",
+              file_data: `data:application/pdf;base64,${p.inlineData.data}`,
+            },
+          });
+        } else {
+          plain += (plain ? "\n" : "") + "[earlier attachment omitted]";
+          parts.push({ type: "text", text: "[earlier attachment omitted]" });
+        }
+      }
+    }
+    if (!parts.length) return;
+    const hasMedia = parts.some((x) => x.type !== "text");
+    messages.push({ role, content: hasMedia ? parts : plain });
+  });
+  return messages;
 }
 
-function geminiContentsToOpenAI(contents: any[], system: string) {
-  const messages: { role: string; content: string }[] = [];
-  if (system) messages.push({ role: "system", content: system });
-  for (const turn of contents || []) {
-    const role = turn.role === "model" ? "assistant" : "user";
-    const text = (turn.parts || [])
-      .map((p: any) => (p.text ? p.text : p.inlineData ? "[attachment omitted]" : ""))
-      .filter(Boolean)
-      .join("\n");
-    if (text) messages.push({ role, content: text });
-  }
-  return messages;
+function contentsMediaInfo(contents: any[]) {
+  let hasImage = false;
+  let hasPdf = false;
+  for (const t of contents || [])
+    for (const p of t.parts || []) {
+      const m = String(p.inlineData?.mimeType || "");
+      if (m.startsWith("image/")) hasImage = true;
+      if (m === "application/pdf") hasPdf = true;
+    }
+  return { hasImage, hasPdf };
 }
 
 type OAIProvider = { name: string; url: string; modelsUrl: string; key: string; extraHeaders?: Record<string, string> };
@@ -107,8 +142,10 @@ function modelSize(id: string): number {
   return m ? parseFloat(m[1]) : 0;
 }
 
-async function discoverModels(p: OAIProvider): Promise<string[]> {
-  const cached = modelCache.get(p.name);
+async function discoverModels(p: OAIProvider, kind: "text" | "vision" = "text"): Promise<string[]> {
+  const cacheKey = `${p.name}:${kind}`;
+  if (kind === "vision" && p.name !== "openrouter") return [];
+  const cached = modelCache.get(cacheKey);
   if (cached && Date.now() - cached.at < 3 * 3600 * 1000 && cached.models.length) return cached.models;
   let models: string[] = [];
   try {
@@ -123,38 +160,50 @@ async function discoverModels(p: OAIProvider): Promise<string[]> {
         rows = rows.filter((m) => {
           const pr = m.pricing || {};
           const out = m.architecture?.output_modalities;
+          const inp: string[] = m.architecture?.input_modalities || [];
           return (
             Number(pr.prompt) === 0 &&
             Number(pr.completion) === 0 &&
             (!out || (out.length === 1 && out[0] === "text")) &&
-            (m.context_length || 0) >= 16000
+            (m.context_length || 0) >= 16000 &&
+            (kind === "text" || inp.includes("image"))
           );
         });
       } else {
         rows = rows.filter((m) => m.active !== false);
       }
+      const famRank = (id: string) => {
+        if (p.name !== "openrouter") return 0;
+        const fams = [/deepseek/i, /kimi|moonshot/i, /google|gemma|gemini/i, /qwen/i, /gpt-oss/i, /nvidia/i, /llama/i, /mistral/i];
+        const i = fams.findIndex((re) => re.test(id));
+        return i === -1 ? 99 : i;
+      };
       models = rows
-        .filter((m) => m.id && !SKIP_MODEL.test(m.id))
+        .filter((m) => m.id && !SKIP_MODEL.test(m.id.replace(/omni/i, "")))
         .sort(
           (a, b) =>
+            famRank(a.id) - famRank(b.id) ||
             modelSize(b.id) - modelSize(a.id) ||
             (b.context_length || b.context_window || 0) - (a.context_length || a.context_window || 0)
         )
         .map((m) => m.id as string);
     }
   } catch {}
-  const envPick = (process.env[p.name === "groq" ? "GROQ_MODEL" : "OPENROUTER_MODELS"] || "")
+  const envPick = (kind === "vision" ? "" : process.env[p.name === "groq" ? "GROQ_MODEL" : "OPENROUTER_MODELS"] || "")
     .split(",")
     .map((x) => x.trim())
     .filter(Boolean);
-  const finalList = [...new Set([...envPick, ...models])].slice(0, 6);
-  if (finalList.length) modelCache.set(p.name, { at: Date.now(), models: finalList });
+  const finalList = [...new Set([...envPick, ...models])].slice(0, 8);
+  if (finalList.length) modelCache.set(cacheKey, { at: Date.now(), models: finalList });
   return finalList;
 }
 
-async function getTextProviders(): Promise<(OAIProvider & { models: string[] })[]> {
+async function getTextProviders(kind: "text" | "vision" = "text"): Promise<(OAIProvider & { models: string[] })[]> {
   const out: (OAIProvider & { models: string[] })[] = [];
-  for (const p of getProviderDefs()) out.push({ ...p, models: await discoverModels(p) });
+  for (const p of getProviderDefs()) {
+    const models = await discoverModels(p, kind);
+    if (models.length) out.push({ ...p, models });
+  }
   return out;
 }
 
@@ -162,8 +211,10 @@ async function getTextProviders(): Promise<(OAIProvider & { models: string[] })[
 async function oaiStream(
   p: OAIProvider & { models: string[] },
   contents: any[],
-  system: string
+  system: string,
+  media = false
 ): Promise<AsyncIterable<{ text: string }> | null> {
+  const info = contentsMediaInfo(contents);
   for (const model of p.models) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 25000);
@@ -177,9 +228,12 @@ async function oaiStream(
         },
         body: JSON.stringify({
           model,
-          messages: geminiContentsToOpenAI(contents, system),
+          messages: geminiContentsToOpenAI(contents, system, media),
           stream: true,
           temperature: 0.4,
+          ...(media && info.hasPdf
+            ? { plugins: [{ id: "file-parser", pdf: { engine: "pdf-text" } }] }
+            : {}),
         }),
         signal: ctrl.signal,
       });
@@ -239,18 +293,24 @@ async function oaiStream(
 // Try every free text provider in order (Groq, then OpenRouter)
 async function groqStreamResilient(
   contents: any[],
-  system: string
+  system: string,
+  media = false
 ): Promise<AsyncIterable<{ text: string }> | null> {
-  for (const p of await getTextProviders()) {
-    const stream = await oaiStream(p, contents, system);
+  const info = contentsMediaInfo(contents);
+  const kind = media && info.hasImage ? "vision" : "text";
+  for (const p of await getTextProviders(kind)) {
+    if (media && p.name !== "openrouter") continue; // Groq text models cannot see photos/PDFs
+    const stream = await oaiStream(p, contents, system, media);
     if (stream) return stream;
   }
   return null;
 }
 
 // Non-streaming fallback across free providers
-async function oaiComplete(contents: any[], system: string): Promise<string | null> {
-  for (const p of await getTextProviders()) {
+async function oaiComplete(contents: any[], system: string, media = false): Promise<string | null> {
+  const info = contentsMediaInfo(contents);
+  for (const p of await getTextProviders(media && info.hasImage ? "vision" : "text")) {
+    if (media && p.name !== "openrouter") continue;
     for (const model of p.models) {
       try {
         const resp = await fetch(p.url, {
@@ -262,10 +322,13 @@ async function oaiComplete(contents: any[], system: string): Promise<string | nu
           },
           body: JSON.stringify({
             model,
-            messages: geminiContentsToOpenAI(contents, system),
+            messages: geminiContentsToOpenAI(contents, system, media),
             temperature: 0.4,
+            ...(media && info.hasPdf
+              ? { plugins: [{ id: "file-parser", pdf: { engine: "pdf-text" } }] }
+              : {}),
           }),
-          signal: AbortSignal.timeout(45000),
+          signal: AbortSignal.timeout(60000),
         });
         if (!resp.ok) continue;
         const j: any = await resp.json();
@@ -279,51 +342,6 @@ async function oaiComplete(contents: any[], system: string): Promise<string | nu
 
 async function groqComplete(prompt: string): Promise<string | null> {
   return oaiComplete([{ role: "user", parts: [{ text: prompt }] }], "");
-}
-
-async function cloudflareImage(prompt: string): Promise<string | null> {
-  if (!cloudflareConfigured()) return null;
-  try {
-    const acc = (process.env.CLOUDFLARE_ACCOUNT_ID || "").trim();
-    const resp = await fetch(
-      `https://api.cloudflare.com/client/v4/accounts/${acc}/ai/run/${CF_IMAGE_MODEL}`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${cleanEnv("CLOUDFLARE_API_TOKEN")}`,
-        },
-        body: JSON.stringify({ prompt: prompt.slice(0, 2000), steps: 4 }),
-        signal: AbortSignal.timeout(60000),
-      }
-    );
-    if (!resp.ok) return null;
-    const ct = resp.headers.get("content-type") || "";
-    if (ct.startsWith("image/")) {
-      const buf = Buffer.from(await resp.arrayBuffer());
-      return `data:${ct};base64,${buf.toString("base64")}`;
-    }
-    const j: any = await resp.json();
-    const b64 = j?.result?.image || j?.image;
-    return b64 ? `data:image/jpeg;base64,${b64}` : null;
-  } catch {
-    return null;
-  }
-}
-
-async function pollinationsImage(prompt: string): Promise<string | null> {
-  try {
-    const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(
-      prompt.slice(0, 800)
-    )}?model=flux&nologo=true&width=1024&height=1024`;
-    const resp = await fetch(url, { signal: AbortSignal.timeout(60000) });
-    const ct = resp.headers.get("content-type") || "";
-    if (!resp.ok || !ct.startsWith("image/")) return null;
-    const buf = Buffer.from(await resp.arrayBuffer());
-    return `data:${ct};base64,${buf.toString("base64")}`;
-  } catch {
-    return null;
-  }
 }
 
 // Use accurate Gemini 4 Hydrogen primary model for fast, reliable, accurate responses; Deep chain when Think mode is enabled
@@ -445,28 +463,6 @@ function isExplicitCodingRequest(text: string): boolean {
 }
 
 // Detect if the user is explicitly asking to generate a picture/photo/artwork (avoids false positives on study questions)
-function isImageGenerationIntent(text: string, hasAttachments: boolean): boolean {
-  if (hasAttachments) return false;
-  const clean = (text || "").trim().toLowerCase();
-  if (!clean) return false;
-  if (clean.startsWith("[create image request]")) return true;
-
-  // Never hijack normal study/diagram explanation requests into image generation
-  if (
-    /\b(diagram|flowchart|flow chart|mind map|mindmap|notes|summary|explain|define|what is|solve|quiz|mcq)\b/i.test(
-      clean
-    )
-  ) {
-    return false;
-  }
-
-  const patterns = [
-    /\b(generate|create|draw|paint|render|sketch)\b.{0,28}\b(image|pic|picture|photo|photograph|wallpaper|logo|poster|illustration|portrait|avatar|chhabi)\b/i,
-    /\b(image|pic|picture|photo|photograph|wallpaper|logo|poster|illustration|chhabi)\b.{0,24}\b(generate|create|draw|banao|banade|banaa|tiari kara|karo)\b/i,
-  ];
-  return patterns.some((re) => re.test(clean));
-}
-
 // Detect if the user query genuinely needs live web search
 function isLiveWebSearchIntent(text: string): boolean {
   const clean = (text || "").trim().toLowerCase();
@@ -565,104 +561,6 @@ function buildFallbackWebSources(query: string): { title: string; uri: string }[
 }
 
 // Generate an accurate, crisp image using native Gemini image models ONLY (no Wikimedia scraping or SVG diagram fallback)
-async function generateHdImage(
-  prompt: string
-): Promise<
-  | { imageUrl: string; caption: string }
-  | { errorNotice: string }
-> {
-  const clients = getAvailableClients();
-  if (clients.length === 0 && !cloudflareConfigured() && !groqConfigured()) {
-    // Pollinations needs no key, so we can still try it below
-  }
-
-  const rawPrompt = prompt.replace(/\[create image request\]:?/i, "").trim();
-  if (!rawPrompt) {
-    return {
-      errorNotice: "Please describe what image you want me to create.",
-    };
-  }
-
-  // Translate Odia/Hindi/Hinglish into a rich English visual prompt (Groq first, then Gemini)
-  let detailedEnglishPrompt = rawPrompt;
-  const translateInstruction = `Rewrite this user image request into a clear, detailed English image-generation prompt (preserving EVERY object, subject, action, color, mood, background, and style requested by the user — translate cleanly if in Hindi, Hinglish, or Odia). Do NOT mention labels or diagrams unless the user explicitly requested them. Keep text out of the image unless requested.\nUser request: "${rawPrompt.slice(0, 400)}"\nOutput ONLY the detailed English image prompt:`;
-  const groqTranslated = await groqComplete(translateInstruction);
-  if (groqTranslated && groqTranslated.length >= 6) {
-    detailedEnglishPrompt = groqTranslated;
-  } else if (clients.length > 0) {
-    try {
-      const transRes = await clients[0].client.models.generateContent({
-        model: TEXT_MODEL_CHAIN[0],
-        contents: translateInstruction,
-        config: { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } },
-      });
-      const candidate = (transRes.text || "").trim();
-      if (candidate && candidate.length >= 6) detailedEnglishPrompt = candidate;
-    } catch {
-      // Proceed directly with original prompt if translation step fails
-    }
-  }
-
-  // 1. Cloudflare Workers AI (free daily quota, FLUX)
-  const cfImg = await cloudflareImage(detailedEnglishPrompt);
-  if (cfImg) return { imageUrl: cfImg, caption: "" };
-
-  // 2. Gemini image models (needs a billing-enabled key; skipped quickly when unavailable)
-  let sawQuotaOrBillingErr = false;
-  for (const { client } of clients) {
-    for (const imgModel of IMAGE_MODEL_CHAIN) {
-      try {
-        const response = await client.models.generateContent({
-          model: imgModel,
-          contents: [
-            {
-              role: "user",
-              parts: [
-                {
-                  text: `Generate a high-quality, visually accurate image matching this exact description: ${detailedEnglishPrompt}`,
-                },
-              ],
-            },
-          ],
-        });
-
-        const parts = response.candidates?.[0]?.content?.parts || [];
-        for (const part of parts) {
-          if (part.inlineData?.data) {
-            const mime = part.inlineData.mimeType || "image/png";
-            return {
-              imageUrl: `data:${mime};base64,${part.inlineData.data}`,
-              caption: "",
-            };
-          }
-        }
-      } catch (err: any) {
-        const msg = String(err?.message || "").toLowerCase();
-        if (
-          err?.status === 403 ||
-          err?.status === 429 ||
-          msg.includes("quota") ||
-          msg.includes("billing") ||
-          msg.includes("permission")
-        ) {
-          sawQuotaOrBillingErr = true;
-        }
-        if (sawQuotaOrBillingErr) break;
-      }
-    }
-  }
-
-  // 3. Pollinations (no key needed, last resort)
-  const polImg = await pollinationsImage(detailedEnglishPrompt);
-  if (polImg) return { imageUrl: polImg, caption: "" };
-
-  return {
-    errorNotice: cloudflareConfigured()
-      ? "Sorry, I could not generate that image right now. Please try again in a moment or rephrase your description."
-      : "Image generation needs CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN in the .env file (free). Please add them and restart the server.",
-  };
-}
-
 // Fast-path model config builder (LOW thinking for fast accurate normal replies; HIGH + thoughts when Think toggle is on)
 function buildModelSpecificConfig(
   baseConfig: any,
@@ -1087,7 +985,6 @@ async function startServer() {
       messages,
       thinkHarder = false,
       webSearch = false,
-      createImage = false,
       systemInstruction = "",
       userNickname = "",
       responseLanguage = "en",
@@ -1103,41 +1000,13 @@ async function startServer() {
       Array.isArray(lastMsgObj?.attachments) &&
       lastMsgObj.attachments.length > 0;
 
-    const shouldCreateImage = Boolean(
-      createImage ||
-        isImageGenerationIntent(lastUserMessage, lastMsgHasAttachments)
-    );
     const isWebSearchActive = Boolean(
-      webSearch || (!shouldCreateImage && isLiveWebSearchIntent(lastUserMessage))
+      webSearch || isLiveWebSearchIntent(lastUserMessage)
     );
     const isThinkHarderActive = Boolean(thinkHarder);
     const allowCodeBlocks = isExplicitCodingRequest(lastUserMessage);
 
     try {
-      // 1. Native Gemini Image Creation (No stock scraping, no SVG diagrams)
-      if (shouldCreateImage) {
-        const imgResult = await generateHdImage(lastUserMessage);
-        if ("imageUrl" in imgResult) {
-          res.write(
-            `data: ${JSON.stringify({
-              text: imgResult.caption,
-              generatedImage: imgResult.imageUrl,
-            })}\n\n`
-          );
-          res.write(`data: [DONE]\n\n`);
-          return res.end();
-        } else {
-          res.write(
-            `data: ${JSON.stringify({
-              text: imgResult.errorNotice,
-              isError: true,
-            })}\n\n`
-          );
-          res.write(`data: [DONE]\n\n`);
-          return res.end();
-        }
-      }
-
       // 2. Sanitize multimodal conversation turns
       const contents = sanitizeConversationContents(messages);
 
@@ -1219,6 +1088,16 @@ TEACHING & STUDENT-FRIENDLY PACING:
 - Explain step by step (Step 1, Step 2, Step 3...) using short, simple, easy-to-follow sentences with neat spacing between steps so any student understands comfortably without feeling overwhelmed, and highlight the Final Answer clearly at the end.
 - Be supportive and clear, using emojis naturally and sparingly.
 - You are fluent in accurate Odia (both ଓଡ଼ିଆ script and Roman Odia like "bhala achi", "kuhantu", "karuchi", "paribi", "paribeni", "janichi", "janini"), Hindi, Hinglish, and English — keep each language pure and grammatically natural.
+STUDY HELP MODES (YOUR WHOLE PURPOSE IS TO HELP STUDENTS SCORE WELL):
+- HOMEWORK HELP: (1) restate what is asked in one line, (2) name the concept/formula, (3) solve step by step, (4) give the final answer clearly, (5) add a "Common mistake" or "Quick check" line. For numericals always show units and verify the result.
+- PHOTOS / PDFs / FILES: read the whole upload carefully before answering. Say briefly what you see (subject, topic, question numbers). For handwriting or blurry text, state exactly what you could not read and ask for a clearer photo instead of guessing. Never invent text that is not in the file. For a PDF/document: give what it is about, key points, important definitions/formulas, and likely exam questions from it.
+- NOTES: make exam-ready notes: Title, Key points, Definitions, Formulas/Laws, Solved example, Diagram description in words, Memory tricks, Likely exam questions.
+- SUMMARY: 5-8 crisp bullets, then "Key terms" and a one-line takeaway. Keep it shorter than the source.
+- STUDY PLANNER: if exam date, subjects, daily hours or weak topics are missing, ask for them in one short message; then give a day-by-day plan with revision slots, practice tests and rest, ending with 3 tips.
+- QUIZ / PRACTICE: when asked, give questions one set at a time with answers and short explanations after the student answers; match the student's class and board; mix easy, medium and hard.
+- EXAM PREPARATION: list the most important topics and question types by marks weightage, give answer-writing tips, time management and revision shortcuts. Previous-year questions: only say a question is from a particular year if you are sure; otherwise say "similar to previous year pattern".
+- Be honest: if you are unsure, say so and tell the student how to verify (textbook chapter, NCERT, teacher). Never invent facts, sources, formulas or past-paper claims.
+- Teach at the student's level (class/board if known), use simple words, short paragraphs and a friendly tone, and end study answers with one useful follow-up offer (for example "Want a 5-question quiz on this?").
 ${modeInstructions}
 ${safeCustomInst}
 REMINDER: Your name is strictly "StudyMate". Never show LaTeX code like \\frac or $...$. Always prioritize clarity and factual accuracy.`;
@@ -1235,7 +1114,10 @@ REMINDER: Your name is strictly "StudyMate". Never show LaTeX code like \\frac o
       // Odia script (better quality) or when Groq is unavailable. Each falls back to the other.
       const hasOdiaScript = /[\u0B00-\u0B7F]/.test(String(lastUserMessage || ""));
       const geminiReady = getAvailableClients().length > 0;
-      const groqOk = groqConfigured() && !lastMsgHasAttachments;
+      const freeOk = groqConfigured();
+      const mediaInfo = contentsMediaInfo(contents);
+      const anyMedia = mediaInfo.hasImage || mediaInfo.hasPdf;
+      const groqOk = freeOk && !anyMedia && !lastMsgHasAttachments;
       const preferGroq =
         groqOk && !isWebSearchActive && !(hasOdiaScript && geminiReady);
 
@@ -1253,10 +1135,12 @@ REMINDER: Your name is strictly "StudyMate". Never show LaTeX code like \\frac o
           isThinkHarderActive
         );
       }
-      if (!responseStream && groqOk && !preferGroq) {
+      if (!responseStream && freeOk && !preferGroq) {
+        // Gemini busy: use free OpenRouter models (vision + PDF capable) as backup
         responseStream = await groqStreamResilient(
           contents,
-          String(config.systemInstruction || "")
+          String(config.systemInstruction || ""),
+          anyMedia
         );
       }
 
@@ -1334,9 +1218,11 @@ REMINDER: Your name is strictly "StudyMate". Never show LaTeX code like \\frac o
       // 3. If stream didn't emit, try non-streaming generateContent across all models
       const directText =
         (await generateTextResilient(contents, config)) ||
-        (lastMsgHasAttachments
-          ? null
-          : await oaiComplete(contents, String(config.systemInstruction || "")));
+        (await oaiComplete(
+          contents,
+          String(config.systemInstruction || ""),
+          anyMedia
+        ));
       if (directText) {
         res.write(
           `data: ${JSON.stringify({
@@ -1383,114 +1269,156 @@ REMINDER: Your name is strictly "StudyMate". Never show LaTeX code like \\frac o
   app.post("/api/quiz", async (req, res) => {
     try {
       const {
-        topic,
+        subject = "",
+        chapter = "",
+        topic = "",
         difficulty = "medium",
-        count = 5,
+        count = 10,
         language = "en",
         studentLevel = "",
         studentBoard = "",
+        pyq = true,
+        avoid = [],
       } = req.body || {};
 
-      const cleanTopic = String(topic || "").trim().slice(0, 120);
-      if (!cleanTopic) {
-        return res.status(400).json({ error: "Please provide a quiz topic." });
+      const focus =
+        [String(subject).trim().slice(0, 80), String(chapter).trim().slice(0, 120)]
+          .filter(Boolean)
+          .join(" - ") || String(topic || "").trim().slice(0, 120);
+      if (!focus) {
+        return res.status(400).json({ error: "Please choose a subject or topic." });
       }
-      const safeCount = Math.min(15, Math.max(3, Number(count) || 5));
-      const safeDifficulty = ["easy", "medium", "hard"].includes(
-        String(difficulty)
-      )
+      const safeCount = Math.min(20, Math.max(3, Number(count) || 10));
+      const safeDifficulty = ["easy", "medium", "hard"].includes(String(difficulty))
         ? String(difficulty)
         : "medium";
-
-      const clients = getAvailableClients();
-      if (clients.length === 0) {
-        return res.status(503).json({
-          error: "GEMINI_API_KEY is not configured on the server.",
-        });
-      }
+      const avoidList: string[] = Array.isArray(avoid)
+        ? avoid.slice(-60).map((a: any) => String(a).slice(0, 90))
+        : [];
+      const usePyq = pyq !== false;
 
       const langInstruction =
         language === "hi"
           ? "Write questions, options, and explanations in clear student-friendly Hindi (हिन्दी)."
           : language === "or"
-          ? "Write questions, options, and explanations in clear natural Odia (ଓଡ଼ିଆ)."
+          ? "Write questions, options, and explanations in clear natural Odia (ଓଡ଼ିଆ script)."
           : "Write questions, options, and explanations in clear student-friendly English.";
 
-      const quizPrompt = `Generate ${safeCount} accurate multiple-choice practice questions on "${cleanTopic}" at ${safeDifficulty} difficulty${
-        studentLevel ? ` for ${String(studentLevel).slice(0, 50)}` : ""
-      }${
-        studentBoard ? ` (${String(studentBoard).slice(0, 50)})` : ""
-      }. ${langInstruction} Each question MUST have exactly 4 distinct options and 1 clearly correct answer index (0-3) with a concise 1-2 sentence explanation.`;
+      const levelText = [
+        studentLevel ? `for ${String(studentLevel).slice(0, 50)}` : "",
+        studentBoard ? `(${String(studentBoard).slice(0, 50)})` : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
 
-      for (const { client } of clients) {
-        for (const modelName of TEXT_MODEL_CHAIN) {
-          try {
-            const response = await client.models.generateContent({
-              model: modelName,
-              contents: quizPrompt,
-              config: {
-                ...(modelName.includes("lite")
-                  ? {}
-                  : { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }),
-                responseMimeType: "application/json",
-                responseSchema: {
-                  type: Type.OBJECT,
-                  properties: {
-                    title: { type: Type.STRING },
-                    questions: {
-                      type: Type.ARRAY,
-                      items: {
-                        type: Type.OBJECT,
-                        properties: {
-                          question: { type: Type.STRING },
-                          options: {
-                            type: Type.ARRAY,
-                            items: { type: Type.STRING },
-                          },
-                          correctIndex: { type: Type.INTEGER },
-                          explanation: { type: Type.STRING },
-                        },
-                        required: [
-                          "question",
-                          "options",
-                          "correctIndex",
-                          "explanation",
-                        ],
-                      },
-                    },
-                  },
-                  required: ["title", "questions"],
-                },
-              },
+      const pyqText = usePyq
+        ? `PREVIOUS-YEAR MODE: Base the questions on the last 10 years (about 2016 to 2026) of board / entrance exam papers for this subject and chapter. Search the web for these papers if you can. Use real previous-year questions or lightly adapted versions of them. Fill "year" and "exam" (for example year "2019", exam "CBSE Class 10 Board") ONLY when you are sure; otherwise leave year as "" and set exam to "Previous-year pattern". Never invent a year.`
+        : `Write original exam-style questions.`;
+
+      const quizPrompt = `You are an expert exam paper setter for school students. Create exactly ${safeCount} multiple-choice questions on: ${focus} ${levelText}. Difficulty: ${safeDifficulty}.
+${pyqText}
+${langInstruction}
+Rules: each question has exactly 4 distinct options and exactly 1 correct option; correctIndex is 0 to 3; give a clear 1 to 3 sentence explanation with the working or reason; check every calculation and fact before answering; use plain digits and simple symbols (no LaTeX); cover different sub-topics of the chapter; do NOT repeat any of these already-used questions: ${avoidList.length ? JSON.stringify(avoidList) : "none"}.
+Reply with ONLY valid JSON in this exact shape: {"title": string, "questions": [{"question": string, "options": [string, string, string, string], "correctIndex": number, "explanation": string, "year": string, "exam": string}]}`;
+
+      const parseQuiz = (raw: string) => {
+        const text = String(raw || "");
+        const start = text.indexOf("{");
+        const end = text.lastIndexOf("}");
+        if (start === -1 || end <= start) return null;
+        try {
+          const parsed = JSON.parse(text.slice(start, end + 1));
+          if (!Array.isArray(parsed.questions)) return null;
+          const out: any[] = [];
+          const seen = new Set<string>();
+          for (const q of parsed.questions) {
+            const options: string[] = Array.isArray(q.options)
+              ? q.options.slice(0, 4).map((o: any) => String(o))
+              : [];
+            const question = String(q.question || "").trim();
+            const key = question.toLowerCase();
+            if (!question || options.length !== 4 || seen.has(key)) continue;
+            if (new Set(options.map((o) => o.trim().toLowerCase())).size !== 4) continue;
+            seen.add(key);
+            const correct = Math.min(3, Math.max(0, Number(q.correctIndex) || 0));
+            // shuffle options so the right answer is not always in the same place
+            const order = [0, 1, 2, 3].sort(() => Math.random() - 0.5);
+            out.push({
+              question,
+              options: order.map((i) => options[i]),
+              correctIndex: order.indexOf(correct),
+              explanation: String(q.explanation || ""),
+              year: /^(19|20)\d{2}$/.test(String(q.year || "").trim())
+                ? String(q.year).trim()
+                : "",
+              exam: usePyq ? String(q.exam || "Previous-year pattern").slice(0, 60) : "",
             });
+          }
+          return out.length
+            ? { title: String(parsed.title || `${focus} Practice Quiz`), questions: out }
+            : null;
+        } catch {
+          return null;
+        }
+      };
 
-            const parsed = JSON.parse(response.text || "{}");
-            if (Array.isArray(parsed.questions) && parsed.questions.length > 0) {
-              const sanitized = parsed.questions.map((q: any) => ({
-                question: String(q.question || ""),
-                options: Array.isArray(q.options)
-                  ? q.options.slice(0, 4).map((o: any) => String(o))
-                  : [],
-                correctIndex: Math.min(
-                  3,
-                  Math.max(0, Number(q.correctIndex) || 0)
-                ),
-                explanation: String(q.explanation || ""),
-              }));
-              return res.json({
-                title: String(parsed.title || `${cleanTopic} Practice Quiz`),
-                questions: sanitized.filter((q: any) => q.options.length === 4),
-              });
+      const withTimeout = <T,>(p: Promise<T>, ms: number): Promise<T> =>
+        Promise.race([
+          p,
+          new Promise<T>((_, rej) => setTimeout(() => rej(new Error("timeout")), ms)),
+        ]);
+
+      const viaGemini = async (withSearch: boolean) => {
+        for (const { client } of getAvailableClients()) {
+          for (const modelName of TEXT_MODEL_CHAIN) {
+            try {
+              const response: any = await withTimeout(
+                client.models.generateContent({
+                  model: modelName,
+                  contents: quizPrompt,
+                  config: withSearch
+                    ? { tools: [{ googleSearch: {} }] }
+                    : { responseMimeType: "application/json" },
+                }),
+                withSearch ? 70000 : 45000
+              );
+              const parsed = parseQuiz(response.text || "");
+              if (parsed) return parsed;
+            } catch {
+              // try next model
             }
-          } catch {
-            // try next model
           }
         }
+        return null;
+      };
+
+      const viaFree = async () => {
+        const text = await oaiComplete(
+          [{ role: "user", parts: [{ text: quizPrompt }] }],
+          "You output only valid JSON. No markdown, no commentary."
+        );
+        return text ? parseQuiz(text) : null;
+      };
+
+      const order: string[] = usePyq
+        ? ["gemini-search", "free", "gemini"]
+        : language === "or"
+        ? ["gemini", "free"]
+        : ["free", "gemini"];
+
+      for (const step of order) {
+        const result =
+          step === "gemini-search"
+            ? await viaGemini(true)
+            : step === "gemini"
+            ? await viaGemini(false)
+            : await viaFree();
+        if (result) return res.json(result);
       }
 
       res
         .status(500)
-        .json({ error: "Could not generate quiz right now. Please try again." });
+        .json({ error: "Could not generate quiz right now. Please try again in a minute." });
     } catch {
       res.status(500).json({ error: "Invalid quiz request." });
     }
@@ -1504,8 +1432,6 @@ REMINDER: Your name is strictly "StudyMate". Never show LaTeX code like \\frac o
       GROQ_API_KEY: Boolean(cleanEnv("GROQ_API_KEY")),
       OPENROUTER_API_KEY: Boolean(cleanEnv("OPENROUTER_API_KEY")),
       GEMINI_API_KEY: Boolean(cleanEnv("GEMINI_API_KEY")),
-      CLOUDFLARE_ACCOUNT_ID: Boolean((process.env.CLOUDFLARE_ACCOUNT_ID || "").trim()),
-      CLOUDFLARE_API_TOKEN: Boolean(cleanEnv("CLOUDFLARE_API_TOKEN")),
     };
     for (const p of await getTextProviders()) {
       out[p.name] = { models: p.models, tests: [] as any[] };

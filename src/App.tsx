@@ -115,6 +115,45 @@ const STORAGE_LIBRARY_KEY = 'yourgpt_library_v3';
 const STORAGE_PROJECTS_KEY = 'yourgpt_projects_v2';
 const STORAGE_SCHEDULE_KEY = 'yourgpt_schedule_v2';
 
+const timeGreeting = (n: string) => {
+  const h = new Date().getHours();
+  const part = h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
+  return `${part}, ${n}`;
+};
+
+// A different line each time the app opens
+const HOME_GREETINGS: ((n: string) => string)[] = [
+  (n) => `What's up, ${n}?`,
+  (n) => `${n}, StudyMate AI is ready`,
+  (n) => `Ready to learn something new, ${n}?`,
+  (n) => `What are we studying today, ${n}?`,
+  (n) => `Hey ${n}, let's ace it`,
+  (n) => `Got homework, ${n}? I'm ready`,
+  (n) => `${n}, let's make today count`,
+  (n) => `Exam coming up, ${n}? Let's prepare`,
+  (n) => `Welcome back, ${n}`,
+  (n) => `Any doubt, ${n}? Ask away`,
+  (n) => `Time to level up, ${n}`,
+  (n) => `Let's crack it together, ${n}`,
+  (n) => `Notes, quiz or homework, ${n}?`,
+  (n) => `Smart study starts here, ${n}`,
+  timeGreeting,
+  (n) => `${timeGreeting(n)} - what shall we learn?`,
+];
+
+const pickGreetingIndex = (): number => {
+  let last = -1;
+  try {
+    last = parseInt(localStorage.getItem('studymate_last_greet') || '-1', 10);
+  } catch {}
+  let idx = Math.floor(Math.random() * HOME_GREETINGS.length);
+  if (idx === last) idx = (idx + 1) % HOME_GREETINGS.length;
+  try {
+    localStorage.setItem('studymate_last_greet', String(idx));
+  } catch {}
+  return idx;
+};
+
 export default function App() {
   // Persistent Settings
   const [settings, setSettings] = useState<UserSettings>(() => {
@@ -210,11 +249,80 @@ export default function App() {
 
   // Composer states & Attachment Menu
   const [input, setInput] = useState<string>('');
+  const [greetIdx] = useState<number>(() => pickGreetingIndex());
+
+  // ---- Drafts: unsent text stays safe per chat (and for New Chat) ----
+  const DRAFTS_KEY = 'studymate_drafts_v1';
+  const [drafts] = useState<Record<string, string>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem(DRAFTS_KEY) || '{}') || {};
+    } catch {
+      return {};
+    }
+  });
+  const draftKeyRef = useRef<string>('new');
+  const persistDrafts = () => {
+    try {
+      localStorage.setItem(DRAFTS_KEY, JSON.stringify(drafts));
+    } catch {}
+  };
+  const handleInputChange = (value: string) => {
+    setInput(value);
+    const key = draftKeyRef.current;
+    if (value) drafts[key] = value;
+    else delete drafts[key];
+    persistDrafts();
+  };
+  const clearCurrentDraft = () => {
+    delete drafts[draftKeyRef.current];
+    persistDrafts();
+  };
+
+  // ---- First-open welcome (asks the student's name) + permissions ----
+  const [showOnboarding, setShowOnboarding] = useState<boolean>(() => {
+    try {
+      return !localStorage.getItem('studymate_onboarded_v1');
+    } catch {
+      return false;
+    }
+  });
+  const [onboardName, setOnboardName] = useState<string>('');
+
+  const requestStartupPermissions = async () => {
+    try {
+      if (localStorage.getItem('studymate_perms_v1')) return;
+      localStorage.setItem('studymate_perms_v1', '1');
+    } catch {}
+    const tryMedia = async (constraints: MediaStreamConstraints) => {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia(constraints);
+        stream.getTracks().forEach((t) => t.stop());
+      } catch {}
+    };
+    if (navigator.mediaDevices?.getUserMedia) {
+      await tryMedia({ audio: true });
+      await tryMedia({ video: true });
+    }
+    try {
+      if ('Notification' in window && Notification.permission === 'default') {
+        await Notification.requestPermission();
+      }
+    } catch {}
+  };
+
+  const finishOnboarding = (name: string) => {
+    const n = name.trim();
+    if (n) setSettings((prev) => ({ ...prev, userName: n }));
+    try {
+      localStorage.setItem('studymate_onboarded_v1', '1');
+    } catch {}
+    setShowOnboarding(false);
+    requestStartupPermissions();
+  };
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [uploadingFiles, setUploadingFiles] = useState<boolean>(false);
   const [isDraggingFile, setIsDraggingFile] = useState<boolean>(false);
   const [attachMenuOpen, setAttachMenuOpen] = useState<boolean>(false);
-  const [createImageMode, setCreateImageMode] = useState<boolean>(false);
   const [webSearchEnabled, setWebSearchEnabled] = useState<boolean>(false);
   const [streamingConvIds, setStreamingConvIds] = useState<string[]>([]);
   const [bgReplyNotification, setBgReplyNotification] = useState<{
@@ -270,6 +378,8 @@ export default function App() {
   const toastTimerRef = useRef<any>(null);
 
   const triggerToast = (message: string, type: ToastType = 'success') => {
+    // Only feedback (thumbs up/down) shows a notification
+    if (type !== 'feedback') return;
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     setToast({ id: Date.now(), message, type });
     toastTimerRef.current = setTimeout(() => {
@@ -493,7 +603,7 @@ export default function App() {
     const el = chatScrollContainerRef.current;
     if (!el) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const isUp = distanceFromBottom > 40;
+    const isUp = distanceFromBottom > 140;
     userScrolledUpRef.current = isUp;
     setShowScrollBottomBtn(isUp);
   };
@@ -519,6 +629,30 @@ export default function App() {
   }, [displayedMessages.length, lastMessageContent, isStreaming]);
 
   useEffect(() => {
+    const nextKey = activeId || 'new';
+    if (draftKeyRef.current === nextKey) return;
+    draftKeyRef.current = nextKey;
+    setInput(drafts[nextKey] || '');
+  }, [activeId]);
+
+  useEffect(() => {
+    if (drafts['new']) setInput(drafts['new']);
+    if (!showOnboarding) requestStartupPermissions();
+  }, []);
+
+  // While the AI is replying, keep the screen pinned to the newest text
+  useEffect(() => {
+    if (!isStreaming) return;
+    const t = setInterval(() => {
+      const el = chatScrollContainerRef.current;
+      if (el && !userScrolledUpRef.current) {
+        el.scrollTop = el.scrollHeight;
+      }
+    }, 50);
+    return () => clearInterval(t);
+  }, [isStreaming]);
+
+  useEffect(() => {
     userScrolledUpRef.current = false;
     setShowScrollBottomBtn(false);
     stopSpeakingFast();
@@ -534,9 +668,7 @@ export default function App() {
     setActiveId('');
     activeIdRef.current = '';
     setActivePersona(null);
-    setInput('');
     setAttachments([]);
-    setCreateImageMode(false);
     textareaRef.current?.focus();
   };
 
@@ -652,9 +784,7 @@ export default function App() {
       return '';
     }
 
-    const textToSend = createImageMode
-      ? `[Create Image Request]: ${rawText}`
-      : rawText;
+    const textToSend = rawText;
 
     const userMsg: Message = {
       id: `msg-${Date.now()}`,
@@ -673,8 +803,8 @@ export default function App() {
     };
 
     setInput('');
+    clearCurrentDraft();
     setAttachments([]);
-    setCreateImageMode(false);
     userScrolledUpRef.current = false;
     setShowScrollBottomBtn(false);
 
@@ -775,7 +905,6 @@ export default function App() {
     let accumulatedText = '';
     let accumulatedSources: GroundingSource[] = [];
     let latestGeneratedAttachment: Attachment | undefined;
-    const wasCreateImage = createImageMode;
 
     const updateMessageContentInState = (
       textSlice: string,
@@ -888,7 +1017,6 @@ export default function App() {
           ],
           thinkHarder,
           webSearch: webSearchEnabled,
-          createImage: wasCreateImage,
           systemInstruction: combinedSystemInstruction,
           assistantName: APP_NAME,
           userNickname:
@@ -1043,7 +1171,7 @@ export default function App() {
       targetConvId &&
       accumulatedText &&
       activeIdRef.current !== targetConvId &&
-      (settings.notifyResponsesPush ?? true)
+      false
     ) {
       if (!soundMuted) {
         soundEffects.playNotificationChime();
@@ -1448,11 +1576,24 @@ export default function App() {
     if (typeof window !== 'undefined' && 'Notification' in window) {
       if (Notification.permission === 'granted') {
         try {
-          new Notification(`⏰ ${APP_NAME} Scheduled Task: ${task.title}`, {
+          const nTitle = `${APP_NAME}: ${task.title}`;
+          const nOpts: NotificationOptions = {
             body: task.prompt,
-            icon: '/app-icon.png',
+            icon: '/pwa-192x192.png',
+            badge: '/pwa-192x192.png',
             tag: `sched-${task.id}`,
-          });
+          };
+          if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.ready
+              .then((reg) => reg.showNotification(nTitle, nOpts))
+              .catch(() => {
+                try {
+                  new Notification(nTitle, nOpts);
+                } catch {}
+              });
+          } else {
+            new Notification(nTitle, nOpts);
+          }
         } catch {}
       } else if (Notification.permission === 'default') {
         Notification.requestPermission().catch(() => {});
@@ -2247,11 +2388,6 @@ export default function App() {
                 setMainView('chat');
                 setActiveId(convId);
               }}
-              onStartCreateImage={() => {
-                setMainView('chat');
-                setCreateImageMode(true);
-                setTimeout(() => textareaRef.current?.focus(), 50);
-              }}
               theme={settings.theme}
             />
           ) : mainView === 'schedule' ? (
@@ -2669,7 +2805,12 @@ export default function App() {
                                 : 'bg-gradient-to-r from-neutral-500 via-neutral-950 to-neutral-500'
                             }`}
                           >
-                            StudyMate is ready
+                            {HOME_GREETINGS[greetIdx](
+                              settings.userName &&
+                                !/^(student|creator)$/i.test(settings.userName.trim())
+                                ? settings.userName.trim()
+                                : 'friend'
+                            )}
                           </span>
                         </h1>
                       </div>
@@ -3259,23 +3400,6 @@ export default function App() {
                   : 'bg-neutral-100 border-neutral-200'
               }`}
             >
-              {/* Active Image Creation Mode Indicator */}
-              {createImageMode && (
-                <div className="flex flex-wrap items-center gap-2 pb-2 mb-2 border-b border-[#2C2E35]/60">
-                  <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-[#4D6BFE]/20 text-[#60A5FA]">
-                    <ImagePlus className="w-3.5 h-3.5" />
-                    <span>Create image</span>
-                    <button
-                      type="button"
-                      onClick={() => setCreateImageMode(false)}
-                      className="ml-1 hover:text-white cursor-pointer"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </div>
-                </div>
-              )}
-
               {/* Attachment Previews & Upload Progress inside Composer */}
               {(attachments.length > 0 || uploadingFiles) && (
                 <div
@@ -3358,7 +3482,7 @@ export default function App() {
                 ref={textareaRef}
                 rows={1}
                 value={input}
-                onChange={(e) => setInput(e.target.value)}
+                onChange={(e) => handleInputChange(e.target.value)}
                 onPaste={(e) => {
                   const files = e.clipboardData?.files;
                   if (files && files.length > 0) {
@@ -3372,11 +3496,7 @@ export default function App() {
                     sendMessage();
                   }
                 }}
-                placeholder={
-                  createImageMode
-                    ? 'Describe the image you want to create...'
-                    : `Ask ${APP_NAME} anything...`
-                }
+                placeholder={`Ask ${APP_NAME} anything...`}
                 className={`w-full bg-transparent text-[15px] sm:text-[15.5px] leading-relaxed resize-none focus:outline-none max-h-36 sm:max-h-48 overflow-y-auto break-words [overflow-wrap:anywhere] ${
                   isDark
                     ? 'text-white placeholder-[#7A7E89]'
@@ -3533,27 +3653,6 @@ export default function App() {
                             <span>Scan / Camera</span>
                           </button>
 
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setCreateImageMode((c) => !c);
-                              setAttachMenuOpen(false);
-                              textareaRef.current?.focus();
-                            }}
-                            className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs sm:text-sm font-medium transition-colors cursor-pointer ${
-                              isDark ? 'hover:bg-[#2A2C32]' : 'hover:bg-neutral-100'
-                            }`}
-                          >
-                            <div className="flex items-center gap-3">
-                              <div className="w-7 h-7 rounded-lg bg-[#4D6BFE]/15 flex items-center justify-center shrink-0">
-                                <ImagePlus className="w-4 h-4 text-[#4D6BFE]" />
-                              </div>
-                              <span>Create image</span>
-                            </div>
-                            {createImageMode && (
-                              <Check className="w-4 h-4 text-[#4D6BFE]" />
-                            )}
-                          </button>
                         </div>
                       </>
                     )}
@@ -3839,6 +3938,60 @@ export default function App() {
       />
 
       {/* Scheduled Task Notification Popup Banner */}
+      {showOnboarding && (
+        <div className="fixed inset-0 z-[300] flex items-center justify-center bg-black/70 backdrop-blur-sm p-5">
+          <div
+            className={`w-full max-w-sm rounded-3xl border p-6 shadow-2xl ${
+              isDark
+                ? 'bg-[#1E1F23] border-[#2C2E35] text-white'
+                : 'bg-white border-neutral-200 text-neutral-900'
+            }`}
+          >
+            <div className="flex flex-col items-center text-center gap-3">
+              <OpenAILogo className="w-14 h-14" />
+              <h2 className="text-xl font-semibold">Welcome to {APP_NAME}</h2>
+              <p className={`text-sm ${isDark ? 'text-[#9CA3AF]' : 'text-neutral-500'}`}>
+                Your study partner for homework, notes, quizzes and exams. What should I call you?
+              </p>
+            </div>
+            <input
+              autoFocus
+              value={onboardName}
+              onChange={(e) => setOnboardName(e.target.value.slice(0, 30))}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && onboardName.trim()) finishOnboarding(onboardName);
+              }}
+              placeholder="Your name"
+              className={`mt-5 w-full rounded-xl border px-4 py-3 text-[15px] focus:outline-none focus:ring-2 focus:ring-[#4D6BFE]/50 ${
+                isDark
+                  ? 'bg-[#121316] border-[#2C2E35] placeholder-[#7A7E89]'
+                  : 'bg-neutral-50 border-neutral-200 placeholder-neutral-400'
+              }`}
+            />
+            <button
+              type="button"
+              disabled={!onboardName.trim()}
+              onClick={() => finishOnboarding(onboardName)}
+              className="mt-4 w-full rounded-full bg-[#4D6BFE] py-3 text-sm font-semibold text-white disabled:opacity-40 cursor-pointer"
+            >
+              Continue
+            </button>
+            <button
+              type="button"
+              onClick={() => finishOnboarding('')}
+              className={`mt-2 w-full py-2 text-xs cursor-pointer ${
+                isDark ? 'text-[#7A7E89]' : 'text-neutral-400'
+              }`}
+            >
+              Skip for now
+            </button>
+            <p className={`mt-2 text-center text-[11px] ${isDark ? 'text-[#6B7080]' : 'text-neutral-400'}`}>
+              Next I will ask for microphone, camera and notification access so voice, scanning and study reminders work.
+            </p>
+          </div>
+        </div>
+      )}
+
       {dueScheduleNotifications.length > 0 && (
         <div className="fixed top-14 right-3 sm:right-5 left-3 sm:left-auto sm:w-96 z-50 space-y-2.5 pointer-events-none">
           {dueScheduleNotifications.map((item) => (

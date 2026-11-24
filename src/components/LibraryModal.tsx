@@ -147,20 +147,6 @@ export const LibraryModal: React.FC<LibraryModalProps> = ({
               onChange={handleUploadMedia}
               className="hidden"
             />
-            {onStartCreateImage && (
-              <button
-                type="button"
-                onClick={onStartCreateImage}
-                className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
-                  isDark
-                    ? 'border-[#2C2E35] bg-[#1E1F23] hover:bg-[#2A2C32] text-white'
-                    : 'border-neutral-200 bg-neutral-100 hover:bg-neutral-200 text-neutral-900'
-                }`}
-              >
-                <ImagePlus className="w-3.5 h-3.5 text-[#4D6BFE]" />
-                <span>Create image</span>
-              </button>
-            )}
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}

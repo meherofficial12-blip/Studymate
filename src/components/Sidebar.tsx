@@ -319,15 +319,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <Pin className="w-3 h-3 text-[#4D6BFE] shrink-0 fill-current" />
                 )}
                 <span className="truncate">{conv.title}</span>
-                {conv.messages.length > 0 &&
-                  conv.messages[conv.messages.length - 1]?.role ===
-                    'assistant' &&
-                  conv.messages[conv.messages.length - 1]?.content === '' && (
-                    <span
-                      className="w-2 h-2 rounded-full bg-[#4D6BFE] animate-ping shrink-0"
-                      title="Generating reply..."
-                    />
-                  )}
               </span>
 
               {/* Clean 3-dot button ONLY — opens menu with Pin & Delete Chat */}
@@ -402,34 +393,31 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </button>
               </div>
 
-              {/* 1. Delete */}
+              {/* 4. Share */}
               <button
                 type="button"
                 onClick={() => {
                   setOpenChatMenuId(null);
-                  onRequestDeleteConversation(conv);
-                }}
-                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold text-red-400 transition-colors cursor-pointer ${
-                  isDark ? 'hover:bg-red-500/15' : 'hover:bg-red-50'
-                }`}
-              >
-                <Trash2 className="w-4 h-4" />
-                <span>Delete Chat</span>
-              </button>
-
-              {/* 2. Pin chat */}
-              <button
-                type="button"
-                onClick={() => {
-                  setOpenChatMenuId(null);
-                  onTogglePinConversation(conv.id);
+                  onShareConversationById(conv);
                 }}
                 className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
                   isDark ? 'hover:bg-[#2C2F38]' : 'hover:bg-neutral-100'
                 }`}
               >
-                <Pin className="w-4 h-4 text-[#4D6BFE]" />
-                <span>{conv.pinned ? 'Unpin chat' : 'Pin chat'}</span>
+                <Share2 className="w-4 h-4 text-emerald-400" />
+                <span>Share</span>
+              </button>
+
+              {/* 5. Rename */}
+              <button
+                type="button"
+                onClick={(e) => handleStartRename(conv, e)}
+                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                  isDark ? 'hover:bg-[#2C2F38]' : 'hover:bg-neutral-100'
+                }`}
+              >
+                <Edit2 className="w-4 h-4 text-sky-400" />
+                <span>Rename</span>
               </button>
 
               {/* 3. Add to subject */}
@@ -495,31 +483,50 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 )}
               </div>
 
-              {/* 4. Share */}
+              {/* 2. Pin chat */}
               <button
                 type="button"
                 onClick={() => {
                   setOpenChatMenuId(null);
-                  onShareConversationById(conv);
+                  onTogglePinConversation(conv.id);
                 }}
                 className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
                   isDark ? 'hover:bg-[#2C2F38]' : 'hover:bg-neutral-100'
                 }`}
               >
-                <Share2 className="w-4 h-4 text-emerald-400" />
-                <span>Share</span>
+                <Pin className="w-4 h-4 text-[#4D6BFE]" />
+                <span>{conv.pinned ? 'Unpin chat' : 'Pin chat'}</span>
               </button>
 
-              {/* 5. Rename */}
+              {/* Archive */}
               <button
                 type="button"
-                onClick={(e) => handleStartRename(conv, e)}
+                onClick={() => {
+                  setOpenChatMenuId(null);
+                  if (conv.archived) onUnarchiveConversation(conv.id);
+                  else onArchiveConversation(conv.id);
+                }}
                 className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
                   isDark ? 'hover:bg-[#2C2F38]' : 'hover:bg-neutral-100'
                 }`}
               >
-                <Edit2 className="w-4 h-4 text-sky-400" />
-                <span>Rename</span>
+                <Archive className="w-4 h-4 text-[#8E939E]" />
+                <span>{conv.archived ? 'Unarchive' : 'Archive'}</span>
+              </button>
+
+              {/* 1. Delete */}
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenChatMenuId(null);
+                  onRequestDeleteConversation(conv);
+                }}
+                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold text-red-400 transition-colors cursor-pointer ${
+                  isDark ? 'hover:bg-red-500/15' : 'hover:bg-red-50'
+                }`}
+              >
+                <Trash2 className="w-4 h-4" />
+                <span>Delete Chat</span>
               </button>
             </div>
           </>

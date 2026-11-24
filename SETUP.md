@@ -1,14 +1,13 @@
-# StudyMate setup (all free)
+# StudyMate (text-based student helper)
 
-1. Install Node.js LTS (https://nodejs.org).
-2. Copy `.env.example` to `.env` and paste your keys (see links inside).
-3. In this folder run:
-   npm install
-   npm run dev      -> http://localhost:3000
+Keys (all free): GROQ_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY (see .env.example).
 
-How keys are used
-- GROQ_API_KEY: normal text chat (fast). Falls back to OpenRouter (free models), then Gemini.
-- GEMINI_API_KEY: photo/PDF analysis, web search mode, Odia-script questions, quiz.
-- CLOUDFLARE_*: "create image" (FLUX). Falls back to Gemini image models, then Pollinations (no key, lower quality).
-- Voice (TTS) uses Edge TTS (no key).
-Never commit `.env` or put keys in src/. On a host (Render/Railway), add them as environment variables, build with `npm run build`, run with NODE_ENV=production npm start.
+How the AI is routed
+- Normal chat: Groq -> OpenRouter free models -> Gemini.
+- Photos / PDFs / files: Gemini -> OpenRouter free vision models (PDF text parser for PDFs).
+- Quiz: subject + chapter, up to 100 questions, previous-year style (Gemini with web search, then free models).
+- Image creation was removed on purpose.
+
+Deploy on Render: Build `npm install --include=dev --legacy-peer-deps && npm run build`, Start `npm start`,
+add the keys as Environment Variables.
+Debug page: /api/diag (shows which providers/models work, never shows keys).

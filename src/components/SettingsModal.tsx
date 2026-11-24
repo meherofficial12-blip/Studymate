@@ -795,7 +795,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </p>
               <p>
                 3. Tap <strong>+</strong> in the composer to scan questions,
-                attach PDFs, or generate images.
+                or attach photos, PDFs and notes.
               </p>
             </div>
 
