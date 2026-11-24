@@ -1,12 +1,12 @@
 {
   "id": "/",
-  "name": "StudyMate",
-  "short_name": "StudyMate",
-  "description": "StudyMate - Student Help AI Assistant",
+  "name": "Sovix AI",
+  "short_name": "Sovix AI",
+  "description": "Sovix AI - Student Help AI Assistant",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#FAFAF8",
+  "background_color": "#000000",
   "theme_color": "#121316",
   "icons": [
     {

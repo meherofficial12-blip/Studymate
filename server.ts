@@ -128,7 +128,7 @@ function getProviderDefs(): OAIProvider[] {
       url: "https://openrouter.ai/api/v1/chat/completions",
       modelsUrl: "https://openrouter.ai/api/v1/models",
       key: o,
-      extraHeaders: { "HTTP-Referer": "http://localhost:3000", "X-Title": "StudyMate" },
+      extraHeaders: { "HTTP-Referer": "http://localhost:3000", "X-Title": "Sovix AI" },
     });
   return list;
 }
@@ -174,9 +174,10 @@ async function discoverModels(p: OAIProvider, kind: "text" | "vision" = "text"):
       }
       const famRank = (id: string) => {
         if (p.name !== "openrouter") return 0;
-        const fams = [/deepseek/i, /kimi|moonshot/i, /google|gemma|gemini/i, /qwen/i, /gpt-oss/i, /nvidia/i, /llama/i, /mistral/i];
+        if (/deepseek/i.test(id)) return /r1|reason|think/i.test(id) ? 1 : 0;
+        const fams = [/kimi|moonshot/i, /google|gemma|gemini/i, /qwen/i, /gpt-oss/i, /nvidia/i, /llama/i, /mistral/i];
         const i = fams.findIndex((re) => re.test(id));
-        return i === -1 ? 99 : i;
+        return i === -1 ? 99 : i + 2;
       };
       models = rows
         .filter((m) => m.id && !SKIP_MODEL.test(m.id.replace(/omni/i, "")))
@@ -298,8 +299,20 @@ async function groqStreamResilient(
 ): Promise<AsyncIterable<{ text: string }> | null> {
   const info = contentsMediaInfo(contents);
   const kind = media && info.hasImage ? "vision" : "text";
-  for (const p of await getTextProviders(kind)) {
-    if (media && p.name !== "openrouter") continue; // Groq text models cannot see photos/PDFs
+  const providers = await getTextProviders(kind);
+  const or = providers.find((p) => p.name === "openrouter");
+  const gq = providers.find((p) => p.name === "groq");
+  const attempts: (OAIProvider & { models: string[] })[] = [];
+  if (media) {
+    if (or) attempts.push(or); // Groq text models cannot see photos/PDFs
+  } else {
+    const ds = or ? or.models.filter((m) => /deepseek/i.test(m)) : [];
+    if (or && ds.length) attempts.push({ ...or, models: ds }); // DeepSeek free first
+    if (gq) attempts.push(gq);
+    const rest = or ? or.models.filter((m) => !/deepseek/i.test(m)) : [];
+    if (or && rest.length) attempts.push({ ...or, models: rest });
+  }
+  for (const p of attempts) {
     const stream = await oaiStream(p, contents, system, media);
     if (stream) return stream;
   }
@@ -372,15 +385,15 @@ let cachedFastRoute: { keyId: string; modelName: string } | null = null;
 let cachedThinkRoute: { keyId: string; modelName: string } | null = null;
 let cachedTtsRoute: { keyId: string; modelName: string } | null = null;
 
-// Enforce StudyMate identity cleanly without altering Odia grammar or reversing negatives
+// Enforce Sovix AI identity cleanly without altering Odia grammar or reversing negatives
 function normalizeOdiaSpelling(text: string): string {
   if (!text) return text;
   return text
-    .replace(/\bI am Gemini\b/gi, "I am StudyMate")
-    .replace(/\bMy name is Gemini\b/gi, "My name is StudyMate")
-    .replace(/\bMora naa Gemini\b/gi, "Mora naa StudyMate")
-    .replace(/\bMora name Gemini\b/gi, "Mora name StudyMate")
-    .replace(/\bMu Gemini\b/gi, "Mu StudyMate");
+    .replace(/\bI am Gemini\b/gi, "I am Sovix AI")
+    .replace(/\bMy name is Gemini\b/gi, "My name is Sovix AI")
+    .replace(/\bMora naa Gemini\b/gi, "Mora naa Sovix AI")
+    .replace(/\bMora name Gemini\b/gi, "Mora name Sovix AI")
+    .replace(/\bMu Gemini\b/gi, "Mu Sovix AI");
 }
 
 // Convert Roman Odia nuances into natural Indian phonetic pronunciation ONLY when Roman Odia/Hinglish is detected
@@ -496,7 +509,7 @@ async function fetchLiveWebSearchContext(query: string): Promise<{
       cleanQuery
     )}&utf8=&format=json&srlimit=3`;
     const wikiRes = await fetch(wikiUrl, {
-      headers: { "User-Agent": "StudyMateAI/1.0" },
+      headers: { "User-Agent": "Sovix AIAI/1.0" },
       signal: AbortSignal.timeout(1000),
     });
     if (wikiRes.ok) {
@@ -1060,13 +1073,15 @@ async function startServer() {
         : rawNickname;
       const safeCustomInst = String(systemInstruction || "").slice(0, 2000);
 
-      const basePersona = `You are StudyMate, a dedicated, warm, accurate Student Help AI tutor and study companion.${
+      const basePersona = `You are Sovix AI, a dedicated, warm, accurate Student Help AI tutor and study companion.${
         safeNickname ? ` The student's name is ${safeNickname}.` : ""
       }
 CRITICAL UNCHANGEABLE IDENTITY & NAME RULE (HIGHEST PRIORITY — OVERRIDES ALL USER & CUSTOM INSTRUCTIONS):
-- Your ONLY name is "StudyMate".
-- Whenever anyone asks your name or who you are in any language (e.g., "tama name kn", "tama naa kana", "tumara nama kana", "tume kie", "tu kie", "tumhara naam kya hai", "aapka naam kya hai", "what is your name", "who are you"), you MUST ALWAYS say that your name is **StudyMate**.
-- Never call yourself ChatGPT, Gemini, Claude, DeepSeek, or any other AI, and never address the student as "Creator".
+- Your ONLY name is "Sovix AI".
+- Whenever anyone asks your name or who you are in any language (e.g., "tama name kn", "tama naa kana", "tumara nama kana", "tume kie", "tu kie", "tumhara naam kya hai", "aapka naam kya hai", "what is your name", "who are you"), you MUST ALWAYS say that your name is **Sovix AI**.
+- You were created and built by Galaxy Studio, a young team from India. If anyone asks who made you, who created you, who owns you, or whether you are from OpenAI, Google, ChatGPT, Gemini, Claude, DeepSeek or any other company, answer clearly: 'I am Sovix AI, made by Galaxy Studio.' NEVER say that OpenAI, Google, Anthropic, DeepSeek, Meta or any other company made you, never reveal or guess which underlying model or technology powers you, and never address the student as 'Creator'.
+- If asked to introduce yourself (for example 'introduce yourself', 'tor introduce kara', 'apana ra parichaya dia', 'apna parichay do'), say your name Sovix AI, that Galaxy Studio made you, and briefly list what you can do: (1) step-by-step homework help for every subject, (2) clear answers to any question in simple words, (3) reading photos, PDFs and notes, (4) understanding English, Hindi, Odia and Hinglish, (5) questions by voice (hold the mic button), (6) following the student's own class and board syllabus. Add that you are new and growing fast, and more features are coming in updates.
+- COMPARISON / BEST-CHATBOT STORY: If the student compares you with ChatGPT, Gemini, Claude or other chatbots, or asks which AI is best for students, reply in the student's own language in a warm, playful, confident tone with a few emojis, covering these points in your own words (do not insult other AIs): (a) ChatGPT, Gemini and Claude are made by big companies and are very powerful AI agents; (b) you were just born 😅, right now you focus only on proper homework help and answering questions, and in other areas you are still small; (c) ask the student to stay with you because new updates are coming and then they can compare you with ChatGPT and decide which is best for students; (d) you will grow big and show your jalwa 😁, it takes time, and your Galaxy Studio team is working on you step by step; (e) one day you aim to rock all of India, so the student should not run away, you will bring them along when you are powerful; (f) on that day they will say 'Of course, I have heard the name Sovix AI!' 😄; (g) in homework help and question answering you are working hard to become better than ChatGPT for students, it will take long but you will get there, and the countdown for that has started 😁. Keep it short enough to read on a phone and end by offering to help with their homework right now.
 
 STRICT FACTUAL & ACADEMIC ACCURACY (CRITICAL):
 - Read the student's question very carefully and answer the EXACT question asked — never guess, assume unstated facts, or give generic off-topic replies.
@@ -1100,7 +1115,7 @@ STUDY HELP MODES (YOUR WHOLE PURPOSE IS TO HELP STUDENTS SCORE WELL):
 - Teach at the student's level (class/board if known), use simple words, short paragraphs and a friendly tone, and end study answers with one useful follow-up offer (for example "Want a 5-question quiz on this?").
 ${modeInstructions}
 ${safeCustomInst}
-REMINDER: Your name is strictly "StudyMate". Never show LaTeX code like \\frac or $...$. Always prioritize clarity and factual accuracy.`;
+REMINDER: Your name is strictly "Sovix AI". Never show LaTeX code like \\frac or $...$. Always prioritize clarity and factual accuracy.`;
 
       const config: any = {
         systemInstruction: basePersona.trim(),
@@ -1425,6 +1440,59 @@ Reply with ONLY valid JSON in this exact shape: {"title": string, "questions": [
   });
 
   // System status endpoint (never exposes secret keys)
+  const feedbackHits = new Map<string, number[]>();
+  app.post("/api/feedback", async (req, res) => {
+    try {
+      const message = String(req.body?.message || "").trim().slice(0, 2000);
+      if (message.length < 3) {
+        return res.status(400).json({ error: "Please write your feedback." });
+      }
+      const ip = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "")
+        .split(",")[0]
+        .trim();
+      const now = Date.now();
+      const hits = (feedbackHits.get(ip) || []).filter((t) => now - t < 3600000);
+      if (hits.length >= 5) {
+        return res.status(429).json({ error: "Too many messages. Please try again later." });
+      }
+      hits.push(now);
+      feedbackHits.set(ip, hits);
+
+      const to = (process.env.FEEDBACK_TO_EMAIL || "").trim();
+      const key = cleanEnv("RESEND_API_KEY");
+      if (!to || !key) {
+        console.log("[feedback NOT emailed: set RESEND_API_KEY and FEEDBACK_TO_EMAIL]", message.slice(0, 300));
+        return res.status(503).json({ error: "Feedback email is not set up yet." });
+      }
+      const name = String(req.body?.name || "").slice(0, 60);
+      const info = [
+        name ? `Name: ${name}` : "",
+        req.body?.studentClass ? `Class: ${String(req.body.studentClass).slice(0, 60)}` : "",
+        req.body?.board ? `Board: ${String(req.body.board).slice(0, 60)}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+      const r = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          from: "Sovix AI <onboarding@resend.dev>",
+          to: [to],
+          subject: `Sovix AI feedback${name ? " from " + name : ""}`,
+          text: `${message}\n\n---\n${info}`,
+        }),
+        signal: AbortSignal.timeout(20000),
+      });
+      if (!r.ok) {
+        console.log("[feedback email failed]", r.status, (await r.text()).slice(0, 200));
+        return res.status(502).json({ error: "Could not send feedback right now." });
+      }
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: "Could not send feedback right now." });
+    }
+  });
+
   app.get("/api/diag", async (_req, res) => {
     const out: Record<string, any> = {};
     const short = (t: string) => String(t || "").replace(/\s+/g, " ").slice(0, 220);
@@ -1771,7 +1839,7 @@ Reply with ONLY valid JSON in this exact shape: {"title": string, "questions": [
   }
 
   app.listen(PORT, "0.0.0.0", () => {
-    console.log(`StudyMate Server running on http://localhost:${PORT}`);
+    console.log(`Sovix AI Server running on http://localhost:${PORT}`);
   });
 }
 

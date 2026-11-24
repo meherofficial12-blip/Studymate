@@ -306,7 +306,7 @@ export const ProjectsModal: React.FC<ProjectsModalProps> = ({
                 rows={2}
                 value={customInstructions}
                 onChange={(e) => setCustomInstructions(e.target.value)}
-                placeholder="How should StudyMate respond inside this project? (e.g. subject, grade level, tone, step-by-step)"
+                placeholder="How should Sovix AI respond inside this project? (e.g. subject, grade level, tone, step-by-step)"
                 className={`w-full p-3 rounded-xl text-xs border focus:outline-none focus:border-[#10A37F] ${
                   isDark
                     ? 'bg-[#212121] border-[#333333] text-white'

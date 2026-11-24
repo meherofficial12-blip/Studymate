@@ -28,7 +28,7 @@ import {
   SettingsTabId,
   UserSettings,
 } from '../types';
-import { APP_NAME } from '../constants';
+import { APP_NAME, BOARD_OPTIONS, CLASS_OPTIONS } from '../constants';
 import { OpenAILogo } from './OpenAILogo';
 
 interface SettingsModalProps {
@@ -264,7 +264,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 Class / Standard
               </label>
               <select
-                value={settings.userOccupation || 'Class 11–12 / +2'}
+                value={settings.userOccupation || 'Class 11 Science'}
                 onChange={(e) => {
                   onUpdateSettings({
                     ...settings,
@@ -278,20 +278,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     : 'bg-white border-neutral-300 text-neutral-900'
                 }`}
               >
-                <option value="Class 1–5 (Primary)">Class 1–5 (Primary)</option>
-                <option value="Class 6–8 (Middle)">Class 6–8 (Middle)</option>
-                <option value="Class 9–10 (High School)">
-                  Class 9–10 (High School)
-                </option>
-                <option value="Class 11–12 / +2">
-                  Class 11–12 / +2 (Science/Arts/Com)
-                </option>
-                <option value="College / University">
-                  College / University (B.Tech/B.Sc/BA)
-                </option>
-                <option value="Competitive Exams (JEE/NEET/UPSC/OPSC)">
-                  Competitive Exams (JEE/NEET/OPSC/SSC)
-                </option>
+                {[
+                  ...CLASS_OPTIONS,
+                  ...(CLASS_OPTIONS.includes(settings.userOccupation || '') ||
+                  !settings.userOccupation
+                    ? []
+                    : [settings.userOccupation as string]),
+                ].map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
               </select>
             </div>
 
@@ -314,14 +311,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     : 'bg-white border-neutral-300 text-neutral-900'
                 }`}
               >
-                <option value="CBSE">CBSE / NCERT</option>
-                <option value="CHSE Odisha">CHSE Odisha (+2)</option>
-                <option value="BSE Odisha">BSE Odisha (Matric)</option>
-                <option value="ICSE / ISC">ICSE / ISC</option>
-                <option value="State Board">Other State Board</option>
-                <option value="University / Competitive">
-                  University / Competitive
-                </option>
+                {[
+                  ...BOARD_OPTIONS,
+                  ...(BOARD_OPTIONS.some((o) => o.value === settings.studentBoard) ||
+                  !settings.studentBoard
+                    ? []
+                    : [{ value: settings.studentBoard as string, label: settings.studentBoard as string }]),
+                ].map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
               </select>
             </div>
           </section>

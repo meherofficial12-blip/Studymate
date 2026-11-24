@@ -1,13 +1,11 @@
-# StudyMate (text-based student helper)
+# Sovix AI (by Galaxy Studio) - student homework helper
 
-Keys (all free): GROQ_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY (see .env.example).
+Keys (all free): GROQ_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY. Feedback email: RESEND_API_KEY + FEEDBACK_TO_EMAIL.
 
-How the AI is routed
-- Normal chat: Groq -> OpenRouter free models -> Gemini.
-- Photos / PDFs / files: Gemini -> OpenRouter free vision models (PDF text parser for PDFs).
-- Quiz: subject + chapter, up to 100 questions, previous-year style (Gemini with web search, then free models).
-- Image creation was removed on purpose.
+Routing
+- Text chat: OpenRouter DeepSeek free model -> Groq -> other OpenRouter free models -> Gemini.
+- Photos / PDFs: Gemini -> OpenRouter free vision models (PDF text parser).
+- Odia script questions: Gemini first.
+- Diagnostics page: /api/diag (never shows keys).
 
-Deploy on Render: Build `npm install --include=dev --legacy-peer-deps && npm run build`, Start `npm start`,
-add the keys as Environment Variables.
-Debug page: /api/diag (shows which providers/models work, never shows keys).
+Render: Build `npm install --include=dev --legacy-peer-deps && npm run build`, Start `npm start`, keys as Environment Variables.

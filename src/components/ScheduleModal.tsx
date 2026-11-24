@@ -492,7 +492,7 @@ export const ScheduleModal: React.FC<ScheduleModalProps> = ({
 
                 <div>
                   <label className="block text-xs font-medium text-[#8E939E] mb-1">
-                    What should StudyMate teach or quiz?
+                    What should Sovix AI teach or quiz?
                   </label>
                   <textarea
                     rows={2}

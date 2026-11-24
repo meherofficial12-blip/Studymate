@@ -7,11 +7,11 @@ export const OpenAILogo: React.FC<{ className?: string }> = ({
   return (
     <img
       src="/logo-mark.png"
-      alt="StudyMate Icon"
+      alt="Sovix AI"
       draggable={false}
       className={`${className} ${
         hasRadius ? '' : 'rounded-xl'
-      } bg-white object-contain select-none shrink-0 shadow-xs`}
+      } bg-black object-cover select-none shrink-0`}
     />
   );
 };

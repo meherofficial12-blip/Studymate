@@ -22,12 +22,12 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'StudyMate',
-          short_name: 'StudyMate',
+          name: 'Sovix AI',
+          short_name: 'Sovix AI',
           description:
-            'StudyMate - Student Help AI for step-by-step concepts, homework, math, coding, and exam prep.',
+            'Sovix AI - Student Help AI for step-by-step concepts, homework, math, coding, and exam prep.',
           theme_color: '#121316',
-          background_color: '#FAFAF8',
+          background_color: '#000000',
           display: 'standalone',
           start_url: '/',
           scope: '/',

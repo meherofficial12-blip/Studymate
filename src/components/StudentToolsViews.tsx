@@ -1081,7 +1081,7 @@ export const QuizPracticeView: React.FC<QuizPracticeViewProps> = ({
                   ? 'Excellent mastery! Keep practicing to stay sharp.'
                   : score / questions.length >= 0.5
                   ? 'Good effort! Review the missed questions below to boost your score.'
-                  : 'Nice try! Let StudyMate explain these concepts step-by-step.'}
+                  : 'Nice try! Let Sovix AI explain these concepts step-by-step.'}
               </p>
             </div>
 

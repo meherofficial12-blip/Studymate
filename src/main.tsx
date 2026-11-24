@@ -29,7 +29,7 @@ class RootErrorBoundary extends React.Component<
     if (this.state.hasError) {
       return (
         <div className="h-screen w-screen bg-[#121316] text-white flex flex-col items-center justify-center p-6 text-center">
-          <h2 className="text-xl font-semibold mb-2">Restoring StudyMate Workspace...</h2>
+          <h2 className="text-xl font-semibold mb-2">Restoring Sovix AI Workspace...</h2>
           <p className="text-sm text-[#9B9B9B] mb-4">
             Storage cache was refreshed to prevent quota errors.
           </p>

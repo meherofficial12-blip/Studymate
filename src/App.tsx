@@ -28,6 +28,7 @@ import {
   Loader2,
   Maximize2,
   MessageCirclePlus,
+  Mic,
   MessageSquare,
   MoreHorizontal,
   MoreVertical,
@@ -49,6 +50,8 @@ import {
 } from 'lucide-react';
 import {
   APP_NAME,
+  BOARD_OPTIONS,
+  CLASS_OPTIONS,
   CUSTOM_PERSONAS,
   DEFAULT_SETTINGS,
   INITIAL_CONVERSATIONS,
@@ -124,7 +127,7 @@ const timeGreeting = (n: string) => {
 // A different line each time the app opens
 const HOME_GREETINGS: ((n: string) => string)[] = [
   (n) => `What's up, ${n}?`,
-  (n) => `${n}, StudyMate AI is ready`,
+  (n) => `${n}, Sovix AI is ready`,
   (n) => `Ready to learn something new, ${n}?`,
   (n) => `What are we studying today, ${n}?`,
   (n) => `Hey ${n}, let's ace it`,
@@ -278,6 +281,89 @@ export default function App() {
     persistDrafts();
   };
 
+  // ---- Hold-to-speak voice input ----
+  const recognitionRef = useRef<any>(null);
+  const voiceBaseRef = useRef<string>('');
+  const [isListening, setIsListening] = useState(false);
+  const [voiceMsg, setVoiceMsg] = useState('');
+
+  const startVoice = () => {
+    const SR =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SR) {
+      setVoiceMsg('Voice input is not supported in this browser. Please use Chrome.');
+      setTimeout(() => setVoiceMsg(''), 3500);
+      return;
+    }
+    try {
+      recognitionRef.current?.stop();
+    } catch {}
+    const rec = new SR();
+    rec.lang =
+      settings.language === 'hi' ? 'hi-IN' : settings.language === 'or' ? 'or-IN' : 'en-IN';
+    rec.interimResults = true;
+    rec.continuous = true;
+    voiceBaseRef.current = input.trim() ? input.trim() + ' ' : '';
+    rec.onresult = (e: any) => {
+      let t = '';
+      for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript;
+      handleInputChange(voiceBaseRef.current + t);
+    };
+    rec.onerror = (e: any) => {
+      setIsListening(false);
+      if (e?.error === 'not-allowed' || e?.error === 'service-not-allowed') {
+        setVoiceMsg('Microphone permission is blocked. Allow it in browser settings.');
+        setTimeout(() => setVoiceMsg(''), 4000);
+      }
+    };
+    rec.onend = () => setIsListening(false);
+    recognitionRef.current = rec;
+    try {
+      rec.start();
+      setIsListening(true);
+    } catch {
+      setIsListening(false);
+    }
+  };
+
+  const stopVoice = () => {
+    try {
+      recognitionRef.current?.stop();
+    } catch {}
+  };
+
+  // ---- Feedback box (sent to the team by email) ----
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [feedbackText, setFeedbackText] = useState('');
+  const [feedbackState, setFeedbackState] = useState<'idle' | 'sending' | 'sent' | 'error'>('idle');
+
+  const submitFeedback = async () => {
+    const message = feedbackText.trim();
+    if (!message || feedbackState === 'sending') return;
+    setFeedbackState('sending');
+    try {
+      const res = await fetch('/api/feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message,
+          name: settings.userName || '',
+          studentClass: settings.userOccupation || '',
+          board: settings.studentBoard || '',
+        }),
+      });
+      if (!res.ok) throw new Error('failed');
+      setFeedbackState('sent');
+      setFeedbackText('');
+      setTimeout(() => {
+        setFeedbackOpen(false);
+        setFeedbackState('idle');
+      }, 1800);
+    } catch {
+      setFeedbackState('error');
+    }
+  };
+
   // ---- First-open welcome (asks the student's name) + permissions ----
   const [showOnboarding, setShowOnboarding] = useState<boolean>(() => {
     try {
@@ -287,6 +373,8 @@ export default function App() {
     }
   });
   const [onboardName, setOnboardName] = useState<string>('');
+  const [onboardClass, setOnboardClass] = useState<string>('Class 10');
+  const [onboardBoard, setOnboardBoard] = useState<string>('CBSE');
 
   const requestStartupPermissions = async () => {
     try {
@@ -310,9 +398,15 @@ export default function App() {
     } catch {}
   };
 
-  const finishOnboarding = (name: string) => {
+  const finishOnboarding = (name: string, saveClassBoard = true) => {
     const n = name.trim();
-    if (n) setSettings((prev) => ({ ...prev, userName: n }));
+    setSettings((prev) => ({
+      ...prev,
+      ...(n ? { userName: n } : {}),
+      ...(saveClassBoard
+        ? { userOccupation: onboardClass, studentBoard: onboardBoard }
+        : {}),
+    }));
     try {
       localStorage.setItem('studymate_onboarded_v1', '1');
     } catch {}
@@ -1672,6 +1766,7 @@ export default function App() {
     >
       {/* Left Collapsible Sidebar */}
       <Sidebar
+        onOpenFeedback={() => setFeedbackOpen(true)}
         isOpen={sidebarOpen}
         onToggle={() => setSidebarOpen((o) => !o)}
         conversations={conversations}
@@ -1880,14 +1975,6 @@ export default function App() {
 
             {/* Right Actions: Install App, New Chat Bubble+, & Conversation Options */}
             <div className="flex items-center gap-1 sm:gap-1.5 shrink-0 relative">
-              <PWAInstallButton
-                theme={settings.theme}
-                variant="header"
-                onInstalled={() =>
-                  triggerToast(`${APP_NAME} installed as app!`, 'success')
-                }
-              />
-
               {/* New Chat Bubble+ Icon matching top-right of screenshot */}
               <button
                 type="button"
@@ -1903,7 +1990,7 @@ export default function App() {
                 <MessageCirclePlus className="w-5 h-5" />
               </button>
 
-              {displayedMessages.length > 0 && (
+              {false && displayedMessages.length > 0 && (
                 <>
                   <button
                     type="button"
@@ -2551,7 +2638,7 @@ export default function App() {
                           </div>
                           <p className="text-xs text-[#9B9B9B] line-clamp-2">
                             {activeProject.customInstructions ||
-                              'Tailor the way StudyMate responds in this project'}
+                              'Tailor the way Sovix AI responds in this project'}
                           </p>
                         </div>
 
@@ -2793,16 +2880,14 @@ export default function App() {
                       )}
                     </div>
                   ) : (
-                    /* StudyMate Clean Homepage matching mobile screenshot with continuous horizontal side-to-side splash */
+                    /* Sovix AI Clean Homepage matching mobile screenshot with continuous horizontal side-to-side splash */
                     <div className="h-full max-w-3xl mx-auto flex flex-col items-center justify-center px-4 py-8 select-none overflow-hidden">
                       <div className="flex flex-col items-center justify-center gap-4">
-                        <OpenAILogo className="w-12 h-12 sm:w-14 sm:h-14" />
-                        <h1 className="animate-side-splash text-2xl sm:text-[28px] font-semibold tracking-tight text-center">
+                        <OpenAILogo className="w-14 h-14 rounded-2xl" />
+                        <h1 className="text-lg sm:text-xl font-semibold tracking-tight text-center">
                           <span
-                            className={`inline-block animate-side-splash-text bg-clip-text text-transparent ${
-                              isDark
-                                ? 'bg-gradient-to-r from-[#8E95A5] via-white to-[#8E95A5]'
-                                : 'bg-gradient-to-r from-neutral-500 via-neutral-950 to-neutral-500'
+                            className={`inline-block ${
+                              isDark ? 'text-white' : 'text-neutral-900'
                             }`}
                           >
                             {HOME_GREETINGS[greetIdx](
@@ -3020,7 +3105,7 @@ export default function App() {
                           )}
                         </div>
                       ) : (
-                        /* Assistant Message Row matching clean DeepSeek/StudyMate screenshot */
+                        /* Assistant Message Row matching clean DeepSeek/Sovix AI screenshot */
                         <div className="w-full max-w-full min-w-0 flex flex-col items-start">
                           <div className="w-full max-w-full min-w-0 overflow-hidden">
                             {/* Expandable "Thought for X seconds >" header */}
@@ -3372,7 +3457,7 @@ export default function App() {
             </button>
           )}
 
-          {/* Bottom Floating Composer Dock matching StudyMate student screenshot */}
+          {/* Bottom Floating Composer Dock matching Sovix AI student screenshot */}
           <div
             onDragOver={(e) => {
               e.preventDefault();
@@ -3400,80 +3485,79 @@ export default function App() {
                   : 'bg-neutral-100 border-neutral-200'
               }`}
             >
-              {/* Attachment Previews & Upload Progress inside Composer */}
+              {/* Attachment Previews (ChatGPT style thumbnails) */}
               {(attachments.length > 0 || uploadingFiles) && (
-                <div
-                  className={`flex flex-wrap items-center gap-2 pb-2.5 mb-2 border-b ${
-                    isDark ? 'border-[#2C2E35]/60' : 'border-neutral-200'
-                  }`}
-                >
-                  {attachments.map((att) => (
-                    <div
-                      key={att.id}
-                      className={`relative group rounded-xl overflow-hidden border flex items-center gap-2 pr-2 ${
-                        isDark
-                          ? 'border-[#383B44] bg-[#121316] text-[#ECECEC]'
-                          : 'border-neutral-300 bg-white text-neutral-900'
-                      }`}
-                    >
-                      {att.mimeType.startsWith('image/') ? (
-                        <img
-                          src={att.data}
-                          alt={att.name}
+                <div className="flex items-center gap-2.5 pb-3 overflow-x-auto pt-1.5">
+                  {attachments.map((att) => {
+                    const isImg = att.mimeType.startsWith('image/');
+                    return (
+                      <div key={att.id} className="relative shrink-0">
+                        {isImg ? (
+                          <img
+                            src={att.data}
+                            alt={att.name}
+                            onClick={() =>
+                              setLightboxImage({ src: att.data, name: att.name })
+                            }
+                            referrerPolicy="no-referrer"
+                            className={`w-16 h-16 rounded-2xl object-cover cursor-zoom-in border ${
+                              isDark ? 'border-[#383B44]' : 'border-neutral-300'
+                            }`}
+                          />
+                        ) : (
+                          <div
+                            className={`h-16 max-w-[200px] rounded-2xl border px-3 flex items-center gap-2.5 ${
+                              isDark
+                                ? 'border-[#383B44] bg-[#121316] text-[#ECECEC]'
+                                : 'border-neutral-300 bg-white text-neutral-900'
+                            }`}
+                          >
+                            <div className="w-9 h-9 rounded-xl bg-[#4D6BFE]/15 flex items-center justify-center shrink-0">
+                              <FileText className="w-5 h-5 text-[#4D6BFE]" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-xs font-medium max-w-[110px] truncate">
+                                {att.name}
+                              </div>
+                              <div className="text-[10px] opacity-60 uppercase">
+                                {att.name.split('.').pop() || 'FILE'}
+                                {att.size ? ` · ${formatFileSize(att.size)}` : ''}
+                              </div>
+                            </div>
+                          </div>
+                        )}
+                        <button
+                          type="button"
                           onClick={() =>
-                            setLightboxImage({ src: att.data, name: att.name })
+                            setAttachments((prev) =>
+                              prev.filter((a) => a.id !== att.id)
+                            )
                           }
-                          referrerPolicy="no-referrer"
-                          className="w-11 h-11 object-cover cursor-zoom-in shrink-0"
-                        />
-                      ) : (
-                        <div
-                          className={`w-10 h-11 flex items-center justify-center shrink-0 ${
-                            isDark ? 'bg-[#181A22]' : 'bg-[#EFF4FF]'
-                          }`}
+                          aria-label={`Remove ${att.name}`}
+                          className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-neutral-800 text-white border border-white/25 flex items-center justify-center cursor-pointer shadow"
                         >
-                          <FileText className="w-5 h-5 text-[#4D6BFE]" />
-                        </div>
-                      )}
-                      <div className="min-w-0 py-1">
-                        <div className="text-xs font-medium max-w-[130px] truncate">
-                          {att.name}
-                        </div>
-                        <div className="text-[10px] opacity-65 uppercase">
-                          {att.name.split('.').pop() || 'FILE'}
-                          {att.size ? ` · ${formatFileSize(att.size)}` : ''}
-                        </div>
+                          <X className="w-3 h-3" />
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setAttachments((prev) =>
-                            prev.filter((a) => a.id !== att.id)
-                          )
-                        }
-                        aria-label={`Remove ${att.name}`}
-                        className={`p-1 rounded-full transition-colors cursor-pointer ${
-                          isDark
-                            ? 'bg-white/10 text-[#D4D6DC] hover:bg-red-500/80 hover:text-white'
-                            : 'bg-neutral-200 text-neutral-700 hover:bg-red-500 hover:text-white'
-                        }`}
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
-                    </div>
-                  ))}
+                    );
+                  })}
                   {uploadingFiles && (
                     <div
-                      className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-xs ${
+                      className={`w-16 h-16 rounded-2xl border flex items-center justify-center shrink-0 ${
                         isDark
-                          ? 'border-[#383B44] bg-[#121316] text-[#9CA3AF]'
-                          : 'border-neutral-300 bg-white text-neutral-600'
+                          ? 'border-[#383B44] bg-[#121316]'
+                          : 'border-neutral-300 bg-white'
                       }`}
                     >
-                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#4D6BFE]" />
-                      <span>Uploading file...</span>
+                      <Loader2 className="w-5 h-5 animate-spin text-[#4D6BFE]" />
                     </div>
                   )}
+                </div>
+              )}
+
+              {(isListening || voiceMsg) && (
+                <div className={`pb-1.5 text-xs ${isListening ? 'text-red-400' : 'text-amber-400'}`}>
+                  {isListening ? 'Listening... release to stop' : voiceMsg}
                 </div>
               )}
 
@@ -3496,7 +3580,7 @@ export default function App() {
                     sendMessage();
                   }
                 }}
-                placeholder={`Ask ${APP_NAME} anything...`}
+                placeholder={isListening ? 'Listening...' : 'Type a message or hold to speak'}
                 className={`w-full bg-transparent text-[15px] sm:text-[15.5px] leading-relaxed resize-none focus:outline-none max-h-36 sm:max-h-48 overflow-y-auto break-words [overflow-wrap:anywhere] ${
                   isDark
                     ? 'text-white placeholder-[#7A7E89]'
@@ -3506,52 +3590,7 @@ export default function App() {
 
               {/* Bottom Composer Toolbar matching screenshot: [Think] [Search] on Left, (+) and (Send) on Right */}
               <div className="flex items-center justify-between pt-2.5 sm:pt-3 mt-1 gap-1.5 sm:gap-2">
-                {/* Left Pills: Think & Search */}
-                <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setThinkHarder((th) => !th);
-                      textareaRef.current?.focus();
-                    }}
-                    aria-pressed={thinkHarder}
-                    className={`min-h-[38px] px-3 sm:px-3.5 py-1.5 rounded-full border text-xs sm:text-[13px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                      thinkHarder
-                        ? isDark
-                          ? 'bg-[#4D6BFE]/18 border-[#4D6BFE]/70 text-[#60A5FA]'
-                          : 'bg-[#4D6BFE]/12 border-[#4D6BFE] text-[#2563EB]'
-                        : isDark
-                        ? 'bg-[#26282E] border-[#383B44] text-[#D4D6DC] hover:bg-[#2F323A]'
-                        : 'bg-white border-neutral-300 text-neutral-700 hover:bg-neutral-50'
-                    }`}
-                  >
-                    <Atom className="w-4 h-4 shrink-0" />
-                    <span>Think</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setWebSearchEnabled((w) => !w);
-                      textareaRef.current?.focus();
-                    }}
-                    aria-pressed={webSearchEnabled}
-                    className={`min-h-[38px] px-3 sm:px-3.5 py-1.5 rounded-full border text-xs sm:text-[13px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                      webSearchEnabled
-                        ? isDark
-                          ? 'bg-[#4D6BFE]/18 border-[#4D6BFE]/70 text-[#60A5FA]'
-                          : 'bg-[#4D6BFE]/12 border-[#4D6BFE] text-[#2563EB]'
-                        : isDark
-                        ? 'bg-[#26282E] border-[#383B44] text-[#D4D6DC] hover:bg-[#2F323A]'
-                        : 'bg-white border-neutral-300 text-neutral-700 hover:bg-neutral-50'
-                    }`}
-                  >
-                    <Globe className="w-4 h-4 shrink-0" />
-                    <span>Search</span>
-                  </button>
-                </div>
-
-                {/* Right Circular Buttons: (+) Attach Menu + Send / Stop */}
+                {/* Left: (+) attach menu */}
                 <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 relative">
                   <input
                     ref={fileInputRef}
@@ -3598,8 +3637,8 @@ export default function App() {
                           onClick={() => setAttachMenuOpen(false)}
                         />
                         <div
-                          style={{ transformOrigin: 'bottom right' }}
-                          className={`absolute bottom-13 right-0 w-56 sm:w-60 max-w-[calc(100vw-2rem)] rounded-2xl border p-2 shadow-2xl z-40 space-y-1 animate-menu-pop-up backdrop-blur-xl ${
+                          style={{ transformOrigin: 'bottom left' }}
+                          className={`absolute bottom-13 left-0 w-56 sm:w-60 max-w-[calc(100vw-2rem)] rounded-2xl border p-2 shadow-2xl z-40 space-y-1 animate-menu-pop-up backdrop-blur-xl ${
                             isDark
                               ? 'bg-[#1E1F23]/95 border-[#2C2E35] text-[#ECECEC] shadow-black/70'
                               : 'bg-white/95 border-neutral-200 text-neutral-900 shadow-neutral-400/30'
@@ -3618,7 +3657,7 @@ export default function App() {
                             <div className="w-7 h-7 rounded-lg bg-sky-500/15 flex items-center justify-center shrink-0">
                               <FileText className="w-4 h-4 text-sky-400" />
                             </div>
-                            <span>Study Files & PDFs</span>
+                            <span>Add files (PDF, notes)</span>
                           </button>
 
                           <button
@@ -3634,7 +3673,7 @@ export default function App() {
                             <div className="w-7 h-7 rounded-lg bg-purple-500/15 flex items-center justify-center shrink-0">
                               <Images className="w-4 h-4 text-purple-400" />
                             </div>
-                            <span>Upload Photo</span>
+                            <span>Add photos</span>
                           </button>
 
                           <button
@@ -3650,13 +3689,40 @@ export default function App() {
                             <div className="w-7 h-7 rounded-lg bg-pink-500/15 flex items-center justify-center shrink-0">
                               <Camera className="w-4 h-4 text-pink-400" />
                             </div>
-                            <span>Scan / Camera</span>
+                            <span>Take photo</span>
                           </button>
 
                         </div>
                       </>
                     )}
                   </div>
+                </div>
+
+                {/* Right: hold-to-speak mic + Send / Stop */}
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      startVoice();
+                    }}
+                    onPointerUp={stopVoice}
+                    onPointerLeave={stopVoice}
+                    onPointerCancel={stopVoice}
+                    onContextMenu={(e) => e.preventDefault()}
+                    title="Hold to speak"
+                    aria-label="Hold to speak"
+                    style={{ touchAction: 'none', WebkitUserSelect: 'none', userSelect: 'none' }}
+                    className={`w-10 h-10 rounded-full border flex items-center justify-center transition-all cursor-pointer ${
+                      isListening
+                        ? 'bg-red-500 border-red-500 text-white scale-110 animate-pulse'
+                        : isDark
+                        ? 'border-[#383B44] bg-[#26282E] text-[#E5E7EB] hover:bg-[#2F323A]'
+                        : 'border-neutral-300 bg-white text-neutral-800 hover:bg-neutral-100'
+                    }`}
+                  >
+                    <Mic className="w-5 h-5" />
+                  </button>
 
                   {isStreaming ? (
                     <button
@@ -3670,7 +3736,7 @@ export default function App() {
                     >
                       <Square className="w-3.5 h-3.5 fill-current" />
                     </button>
-                  ) : (
+                  ) : (input.trim() || attachments.length > 0) ? (
                     <button
                       type="button"
                       onClick={() => {
@@ -3692,7 +3758,7 @@ export default function App() {
                     >
                       <ArrowUp className="w-5 h-5 stroke-[2.3]" />
                     </button>
-                  )}
+                  ) : null}
                 </div>
               </div>
             </div>
@@ -3938,6 +4004,65 @@ export default function App() {
       />
 
       {/* Scheduled Task Notification Popup Banner */}
+      {feedbackOpen && (
+        <div
+          className="fixed inset-0 z-[250] flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-sm p-3"
+          onClick={() => setFeedbackOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-md rounded-3xl border p-5 shadow-2xl ${
+              isDark
+                ? 'bg-[#1E1F23] border-[#2C2E35] text-white'
+                : 'bg-white border-neutral-200 text-neutral-900'
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold">Send feedback</h3>
+              <button
+                type="button"
+                onClick={() => setFeedbackOpen(false)}
+                className="p-1.5 rounded-lg text-[#9B9B9B] hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className={`mt-1 text-xs ${isDark ? 'text-[#9CA3AF]' : 'text-neutral-500'}`}>
+              Tell the {APP_NAME} team what to improve. Your message is sent to them by email.
+            </p>
+            <textarea
+              value={feedbackText}
+              onChange={(e) => setFeedbackText(e.target.value.slice(0, 2000))}
+              rows={5}
+              placeholder="Write your feedback here..."
+              className={`mt-3 w-full rounded-2xl border px-3.5 py-3 text-sm resize-none focus:outline-none focus:border-[#4D6BFE] ${
+                isDark
+                  ? 'bg-[#121316] border-[#2C2E35] placeholder-[#7A7E89]'
+                  : 'bg-neutral-50 border-neutral-200 placeholder-neutral-400'
+              }`}
+            />
+            {feedbackState === 'error' && (
+              <div className="mt-2 text-xs text-red-400">
+                Could not send right now. Please try again in a moment.
+              </div>
+            )}
+            {feedbackState === 'sent' && (
+              <div className="mt-2 text-xs text-emerald-400">
+                Thank you! Your feedback was sent to the team.
+              </div>
+            )}
+            <button
+              type="button"
+              disabled={!feedbackText.trim() || feedbackState === 'sending' || feedbackState === 'sent'}
+              onClick={submitFeedback}
+              className="mt-3 w-full rounded-full bg-[#4D6BFE] py-3 text-sm font-semibold text-white disabled:opacity-40 cursor-pointer"
+            >
+              {feedbackState === 'sending' ? 'Sending...' : 'Send'}
+            </button>
+          </div>
+        </div>
+      )}
+
       {showOnboarding && (
         <div className="fixed inset-0 z-[300] flex items-center justify-center bg-black/70 backdrop-blur-sm p-5">
           <div
@@ -3968,6 +4093,41 @@ export default function App() {
                   : 'bg-neutral-50 border-neutral-200 placeholder-neutral-400'
               }`}
             />
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <select
+                value={onboardClass}
+                onChange={(e) => setOnboardClass(e.target.value)}
+                className={`rounded-xl border px-3 py-2.5 text-[13px] focus:outline-none ${
+                  isDark
+                    ? 'bg-[#121316] border-[#2C2E35] text-white'
+                    : 'bg-neutral-50 border-neutral-200 text-neutral-900'
+                }`}
+              >
+                {CLASS_OPTIONS.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={onboardBoard}
+                onChange={(e) => setOnboardBoard(e.target.value)}
+                className={`rounded-xl border px-3 py-2.5 text-[13px] focus:outline-none ${
+                  isDark
+                    ? 'bg-[#121316] border-[#2C2E35] text-white'
+                    : 'bg-neutral-50 border-neutral-200 text-neutral-900'
+                }`}
+              >
+                {BOARD_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <p className={`mt-1.5 text-[11px] ${isDark ? 'text-[#6B7080]' : 'text-neutral-400'}`}>
+              Class and board help me follow your exact syllabus. You can change them later in Settings.
+            </p>
             <button
               type="button"
               disabled={!onboardName.trim()}
@@ -3978,7 +4138,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => finishOnboarding('')}
+              onClick={() => finishOnboarding('', false)}
               className={`mt-2 w-full py-2 text-xs cursor-pointer ${
                 isDark ? 'text-[#7A7E89]' : 'text-neutral-400'
               }`}
